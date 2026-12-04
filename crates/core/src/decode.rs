@@ -76,7 +76,7 @@ const OS_EXTS: &[&str] = &[
 pub fn is_supported_path(p: &Path) -> bool {
     let Some(ext) = p.extension().and_then(|e| e.to_str()) else { return false };
     let ext = ext.to_ascii_lowercase();
-    matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "apng" | "gif" | "webp" | "bmp" | "dib")
+    matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "apng" | "gif" | "webp" | "bmp" | "dib" | "avif" | "jxl")
         || matches!(ext.as_str(), "heic" | "heif")
         || (cfg!(any(windows, target_os = "macos")) && OS_EXTS.contains(&ext.as_str()))
 }
@@ -125,12 +125,14 @@ pub fn decode_file(path: &Path, first: &mut dyn FnMut(Image)) -> Result<Image> {
     let format = sniff(&data[..data.len().min(32)], path);
     let primary = match format {
         Format::Jpeg => jpeg_icc(&data).map(managed),
-        Format::Png => png_icc(&data).map(managed),
+        Format::Png => png_animated(&data).or_else(|_| png_icc(&data).map(managed)),
         Format::Gif => gif_anim(Arc::new(data)),
         Format::Webp => webp(&data, first),
         Format::Bmp => bmp(&data),
         // WIC leaves TIFF orientation to the caller, and a TIFF file is itself the tag block.
         Format::Os("tiff" | "tif") => return os_decode(path).map(|i| oriented(i, exif_orientation(&data))),
+        Format::Os("avif") => avif(&data),
+        Format::Os("jxl") => jxl(&data),
         Format::Os(kind) => return os_decode_with_preview(path, &data, kind, first),
     };
     // Anything the fast path rejects gets a second chance with the OS codec.
@@ -227,6 +229,57 @@ pub fn jpeg(data: &[u8]) -> Result<Image> {
 type Tagged = Result<(Image, Option<Vec<u8>>)>;
 
 fn jpeg_icc(data: &[u8]) -> Tagged {
+    // libjpeg-turbo is faster; anything it declines (CMYK, damaged files) goes to zune.
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(done) = turbo(data) {
+        return Ok(done);
+    }
+    jpeg_zune(data)
+}
+
+/// The Exif block and the ICC profile of a JPEG, read from its marker segments.
+#[cfg(not(target_os = "macos"))]
+fn jpeg_meta(data: &[u8]) -> (Option<&[u8]>, Option<Vec<u8>>) {
+    let (mut exif, mut chunks) = (None, Vec::new());
+    let mut i = 2;
+    while i + 4 <= data.len() && data[i] == 0xFF {
+        let marker = data[i + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        let Some(body) = data.get(i + 4..i + 2 + len) else { break };
+        if marker == 0xE1 && body.starts_with(b"Exif\0\0") && exif.is_none() {
+            exif = Some(body);
+        } else if marker == 0xE2 && body.len() > 14 && body.starts_with(b"ICC_PROFILE\0") {
+            chunks.push((body[12], &body[14..]));
+        }
+        i += 2 + len;
+    }
+    chunks.sort_by_key(|c| c.0);
+    let icc = (!chunks.is_empty()).then(|| chunks.iter().flat_map(|c| c.1.iter().copied()).collect());
+    (exif, icc)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn turbo(data: &[u8]) -> Tagged {
+    let mut d = turbojpeg::Decompressor::new().map_err(|e| e.to_string())?;
+    let head = d.read_header(data).map_err(|e| e.to_string())?;
+    if matches!(head.colorspace, turbojpeg::Colorspace::CMYK | turbojpeg::Colorspace::YCCK) {
+        return Err("cmyk".into());
+    }
+    let (w, h) = (head.width as u32, head.height as u32);
+    check_size(w as u64, h as u64)?;
+    let mut px = vec![0u8; head.width * head.height * 4];
+    let image = turbojpeg::Image { pixels: &mut px[..], width: head.width, pitch: head.width * 4, height: head.height, format: turbojpeg::PixelFormat::BGRA };
+    d.decompress(data, image).map_err(|e| e.to_string())?;
+    let (exif, icc) = jpeg_meta(data);
+    let (w, h, px) = orient(w, h, px, exif.map_or(1, exif_orientation));
+    Ok((Image::still(w, h, px, false), icc))
+}
+
+
+fn jpeg_zune(data: &[u8]) -> Tagged {
     let opts = options().jpeg_set_out_colorspace(ColorSpace::BGRA);
     let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), opts);
     d.decode_headers().map_err(|e| e.to_string())?;
@@ -540,7 +593,13 @@ pub fn info(path: &Path) -> Result<Info> {
     let dims = match dims {
         Some(d) => d,
         // HEIC has a built-in header parser for platforms without an OS codec.
-        None => os_dimensions(path).or_else(|e| heic::ImageInfo::from_bytes(&data).map(|i| (i.width, i.height)).map_err(|_| e))?,
+        None => os_dimensions(path)
+            .or_else(|e| heic::ImageInfo::from_bytes(&data).map(|i| (i.width, i.height)).map_err(|_| e))
+            .or_else(|e| match format {
+                Format::Os("avif") => avif(&data).map(|i| (i.width, i.height)).map_err(|_| e),
+                Format::Os("jxl") => jxl_size(&data).ok_or(e),
+                _ => Err(e),
+            })?,
     };
     Ok(Info { width: dims.0, height: dims.1, format, bytes: data.len() as u64 })
 }
@@ -601,4 +660,153 @@ fn os_decode_with_preview(path: &Path, data: &[u8], kind: &str, first: &mut dyn 
     }
     let _ = first;
     os_decode(path)
+}
+
+/// Animated PNG: every frame composited onto a full-size canvas.
+fn apng(data: &[u8]) -> Result<Image> {
+    let mut r = png_reader(data)?;
+    let (w, h) = (r.info().width, r.info().height);
+    check_size(w as u64, h as u64)?;
+    let count = r.info().animation_control.map_or(1, |a| a.num_frames) as usize;
+    let channels = r.output_color_type().0.samples();
+    let mut raw = vec![0; r.output_buffer_size().ok_or("png too large")?];
+    let (cw, ch) = (w as usize, h as usize);
+    let mut canvas = vec![0u8; cw * ch * 4];
+    let (mut frames, mut bytes) = (Vec::new(), 0usize);
+    for _ in 0..count {
+        let out = r.next_frame(&mut raw).map_err(|e| e.to_string())?;
+        // A default image that is not part of the animation carries no frame control.
+        let Some(fc) = r.info().frame_control else { continue };
+        let (fw, fh) = (out.width as usize, out.height as usize);
+        let (fx, fy) = (fc.x_offset as usize, fc.y_offset as usize);
+        if fx + fw > cw || fy + fh > ch {
+            return Err("apng frame outside the canvas".into());
+        }
+        let (bgra, _) = to_bgra(raw[..out.buffer_size()].to_vec(), fw * fh, channels)?;
+        let before = (fc.dispose_op == png::DisposeOp::Previous).then(|| canvas.clone());
+        for y in 0..fh {
+            let dst = &mut canvas[((fy + y) * cw + fx) * 4..][..fw * 4];
+            let src = &bgra[y * fw * 4..][..fw * 4];
+            if fc.blend_op == png::BlendOp::Source {
+                dst.copy_from_slice(src);
+            } else {
+                for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    let a = s[3] as u32;
+                    if a == 255 {
+                        d.copy_from_slice(s);
+                    } else if a > 0 {
+                        let da = d[3] as u32;
+                        let oa = a * 255 + da * (255 - a);
+                        for c in 0..3 {
+                            d[c] = ((s[c] as u32 * a * 255 + d[c] as u32 * da * (255 - a)) / oa) as u8;
+                        }
+                        d[3] = (oa / 255) as u8;
+                    }
+                }
+            }
+        }
+        let den = if fc.delay_den == 0 { 100 } else { fc.delay_den as u32 };
+        let delay_ms = (fc.delay_num as u32 * 1000 / den).max(20);
+        bytes += canvas.len();
+        let complete = bytes <= MAX_ANIM_BYTES;
+        if complete || frames.is_empty() {
+            frames.push(Frame { bgra: canvas.clone(), delay_ms });
+        }
+        match fc.dispose_op {
+            png::DisposeOp::Background => {
+                for y in 0..fh {
+                    canvas[((fy + y) * cw + fx) * 4..][..fw * 4].fill(0);
+                }
+            }
+            png::DisposeOp::Previous => canvas = before.unwrap_or(canvas),
+            png::DisposeOp::None => {}
+        }
+        if !complete {
+            break;
+        }
+    }
+    if frames.is_empty() {
+        return Err("apng has no frames".into());
+    }
+    let alpha = frames[0].bgra.chunks_exact(4).any(|p| p[3] != 255);
+    Ok(Image { width: w, height: h, frames, has_alpha: alpha, complete: true, stream: None })
+}
+
+/// AVIF through the pure-Rust AV1 decoder.
+fn avif(data: &[u8]) -> Result<Image> {
+    use zenpixels::PixelFormat as F;
+    let px = zenavif::decode(data).map_err(|e| e.to_string())?;
+    let (w, h) = (px.width(), px.height());
+    check_size(w as u64, h as u64)?;
+    let raw = px.copy_to_contiguous_bytes();
+    let n = w as usize * h as usize;
+    let fmt = px.descriptor().format;
+    let eight = |bytes: Vec<u8>, channels: usize| to_bgra(bytes, n, channels);
+    // 16-bit samples keep their high byte.
+    let high = |bytes: &[u8]| -> Vec<u8> { bytes.chunks_exact(2).map(|c| c[1]).collect() };
+    let (bgra, alpha) = match fmt {
+        F::Rgb8 => eight(raw, 3)?,
+        F::Rgba8 => eight(raw, 4)?,
+        F::Gray8 => eight(raw, 1)?,
+        F::GrayA8 => eight(raw, 2)?,
+        F::Rgb16 => eight(high(&raw), 3)?,
+        F::Rgba16 => eight(high(&raw), 4)?,
+        F::Gray16 => eight(high(&raw), 1)?,
+        F::GrayA16 => eight(high(&raw), 2)?,
+        F::Bgra8 => (raw, true),
+        F::Rgbx8 | F::Bgrx8 => {
+            let mut v = raw;
+            v.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+            if fmt == F::Rgbx8 {
+                v.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            }
+            (v, false)
+        }
+        other => return Err(format!("unsupported avif pixel format {other:?}")),
+    };
+    let alpha = alpha && bgra.chunks_exact(4).any(|p| p[3] != 255);
+    Ok(Image::still(w, h, bgra, alpha))
+}
+
+/// JPEG XL through jxl-oxide, rendered to sRGB.
+fn jxl(data: &[u8]) -> Result<Image> {
+    use jxl_oxide::{EnumColourEncoding, JxlImage, RenderingIntent};
+    let mut image = JxlImage::builder().read(Cursor::new(data)).map_err(|e| e.to_string())?;
+    check_size(image.width() as u64, image.height() as u64)?;
+    image.request_color_encoding(EnumColourEncoding::srgb(RenderingIntent::Relative));
+    let fb = image.render_frame(0).map_err(|e| e.to_string())?.image_all_channels();
+    let (w, h, c) = (fb.width(), fb.height(), fb.channels());
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let raw: Vec<u8> = fb.buf().iter().map(|&v| q(v)).collect();
+    let (bgra, alpha) = to_bgra(raw, w * h, c)?;
+    let alpha = alpha && bgra.chunks_exact(4).any(|p| p[3] != 255);
+    Ok(Image::still(w as u32, h as u32, bgra, alpha))
+}
+
+/// The animation of a PNG that has one (an APNG with more than a single frame).
+fn png_animated(data: &[u8]) -> Result<Image> {
+    let r = png_reader(data)?;
+    if r.info().animation_control.is_none_or(|a| a.num_frames < 2) {
+        return Err("not animated".into());
+    }
+    let (icc, srgb) = (r.info().icc_profile.as_deref().map(<[u8]>::to_vec), r.info().srgb.is_some());
+    let mut image = apng(data)?;
+    if let (Some(icc), false) = (icc, srgb) {
+        image.frames.iter_mut().for_each(|f| crate::color::to_srgb(&mut f.bgra, &icc));
+    }
+    Ok(image)
+}
+
+fn jxl_size(data: &[u8]) -> Option<(u32, u32)> {
+    let image = jxl_oxide::JxlImage::builder().read(Cursor::new(data)).ok()?;
+    Some((image.width(), image.height()))
+}
+
+/// Both JPEG decoders on the same bytes, for the tests.
+#[doc(hidden)]
+pub fn jpeg_both(data: &[u8]) -> (Image, Image) {
+    #[cfg(not(target_os = "macos"))]
+    return (turbo(data).unwrap().0, jpeg_zune(data).unwrap().0);
+    #[cfg(target_os = "macos")]
+    (jpeg_zune(data).unwrap().0, jpeg_zune(data).unwrap().0)
 }

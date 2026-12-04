@@ -22,4 +22,6 @@ allow = [
     "0BSD",
     "BSL-1.0",
     "IJG", # jpeg-encoder; FSF lists it as GPL-compatible
+    "CC0-1.0",  # to_method (zenavif); public-domain dedication
+    "MPL-2.0",  # zenavif-parse; file-level copyleft, compatible with AGPL-3.0 (MPL-2.0 section 3.3)
 ]

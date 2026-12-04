@@ -34,7 +34,7 @@ Reopening after you close the window (Windows, the hidden process still running)
 
 ## Features
 
-- Opens JPEG, PNG, GIF, WebP, BMP and HEIC itself; AVIF, JXL, TIFF, ICO and camera RAW through the codecs installed in Windows or macOS.
+- Opens JPEG, PNG (including animated), GIF, WebP, BMP, HEIC, AVIF and JPEG XL itself; TIFF, ICO and camera RAW through the codecs installed in Windows or macOS.
 - One window only. A second launch hands its file to the running window and exits, so a script cannot pile up processes.
 - Next and previous through the folder, with the neighboring pictures loaded ahead.
 - Zoom, pan, fit, actual size and fullscreen.
@@ -44,7 +44,7 @@ Reopening after you close the window (Windows, the hidden process still running)
 - EXIF orientation and ICC color profiles are applied.
 - On Windows, closing the window keeps a hidden process ready so the next picture opens sooner.
 - `--info` prints image details as JSON without opening a window.
-- A single Windows executable of about 3.7 MB.
+- A single Windows executable of about 9 MB.
 
 ![Zoomed in to 156 percent](docs/media/zoom.png)
 
@@ -111,7 +111,7 @@ It installs for your account only (no admin rights) and registers FastView as an
 1. Download `fastview-0.2.0-linux-x86_64.tar.gz` and extract it.
 2. Run `sh install.sh`. It copies the program to `~/.local/bin`, adds a desktop entry and sets it as the default for common image types with `xdg-mime`.
 
-The binary was built on Ubuntu with glibc 2.43, so it needs a recent distribution; on older ones, build from source. HEIC works on Linux through the built-in decoder. AVIF, JXL, TIFF and RAW are not supported there.
+The binary was built on Ubuntu with glibc 2.43, so it needs a recent distribution; on older ones, build from source. HEIC works on Linux through the built-in decoder. TIFF and RAW are not supported there.
 
 ### macOS (build from source)
 
@@ -130,6 +130,8 @@ Then pick an image in Finder, choose Get Info, set "Open with" to fastview and c
 cargo build --release
 ```
 
+JPEG decoding uses libjpeg-turbo, compiled from source on Windows and Linux, so the build needs CMake, a C compiler and, on x86, NASM.
+
 The workspace has three crates: `crates/core` (decoders, cache, folder navigation, single instance), `crates/fastview` (the window, using winit and softbuffer with SIMD scaling) and `crates/bench` (the Windows benchmark tool).
 
 ## For scripts and agents
@@ -143,8 +145,10 @@ fastview --info photo.jpg
 
 ## Not implemented yet
 
-APNG animation, and AVIF or JPEG XL without a codec installed in the system.
+Animated AVIF and JPEG XL (only the first picture is shown) and HDR tone mapping.
 
 ## License
 
 Copyright (C) 2026 finalpantasy. Licensed under the [GNU Affero General Public License, version 3 or later](LICENSE). HEIC decoding uses the AGPL [`heic`](https://crates.io/crates/heic) crate. HEVC may be covered by patents in some countries.
+
+JPEG decoding uses [libjpeg-turbo](https://libjpeg-turbo.org/); this software is based in part on the work of the Independent JPEG Group.

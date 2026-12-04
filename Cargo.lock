@@ -706,7 +706,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fastview"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "embed-resource",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "fastview-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gif",
  "heic",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "fvbench"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fastview-core",
  "windows 0.101.0",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "fvicons"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "icns",
  "ico",

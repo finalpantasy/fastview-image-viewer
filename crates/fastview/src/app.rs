@@ -52,6 +52,10 @@ struct App {
     dragging: bool,
     last_click: Option<Instant>,
     wheel: f64,
+    /// The pointer is over the window.
+    hover: bool,
+    /// The previous/next arrow under the pointer.
+    over_arrow: Option<isize>,
     note: Option<&'static str>,
     start: Instant,
     timed: bool,
@@ -116,6 +120,8 @@ pub fn run(server: Server, path: Option<PathBuf>, start: Instant, options: Optio
         dragging: false,
         last_click: None,
         wheel: 0.0,
+        hover: false,
+        over_arrow: None,
         note: None,
         start,
         timed: false,
@@ -169,6 +175,8 @@ impl App {
         self.frame = 0;
         self.view = View::fit();
         self.dragging = false;
+        self.hover = false;
+        self.over_arrow = None;
         self.editor = None;
         self.toast = None;
         self.info = false;
@@ -288,6 +296,25 @@ impl App {
         t + "  - fastview"
     }
 
+    fn dpi(&self) -> f32 {
+        self.gfx.as_ref().map_or(1.0, |g| g.window.scale_factor() as f32)
+    }
+
+    /// Previous/next arrows: only while the pointer is here and there is somewhere to go.
+    fn arrows(&self) -> bool {
+        self.hover && self.folder.as_ref().is_some_and(|f| f.files.len() > 1) && !self.editor.as_ref().is_some_and(|e| e.markup.is_some())
+    }
+
+    /// Repaint only when the arrows appear, go or change highlight, not on every mouse move.
+    fn point(&mut self, hover: bool) {
+        let was = (self.arrows(), self.over_arrow);
+        self.hover = hover;
+        self.over_arrow = if self.arrows() { editor::arrow_at(self.size(), self.dpi(), (self.cursor.x, self.cursor.y)) } else { None };
+        if was != (self.arrows(), self.over_arrow) {
+            self.redraw();
+        }
+    }
+
     fn size(&self) -> (u32, u32) {
         self.gfx.as_ref().map_or((1, 1), |g| {
             let s = g.window.inner_size();
@@ -299,6 +326,7 @@ impl App {
     /// goes up with the window instead of after a blank one.
     fn paint(&mut self, reveal: bool) {
         let size = self.size();
+        let arrows = self.arrows();
         let Some(gfx) = &mut self.gfx else { return };
         let (Some(w), Some(h)) = (NonZeroU32::new(size.0), NonZeroU32::new(size.1)) else { return };
         if gfx.surface.resize(w, h).is_err() {
@@ -310,7 +338,7 @@ impl App {
         let shown = turned.or(self.anim.as_deref()).or(self.shown.as_ref().map(|(_, i)| &**i));
         self.painter.paint(&mut buf, size, shown, self.frame, self.view);
         let img = shown.map(|i| (i.width, i.height));
-        if self.editor.is_some() || self.info || self.toast.is_some() {
+        if self.editor.is_some() || self.info || self.toast.is_some() || arrows {
             let dpi = gfx.window.scale_factor() as f32;
             // SAFETY: u32 to u8 view of the same memory; length scaled accordingly.
             let px = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * 4) };
@@ -330,6 +358,9 @@ impl App {
                 let size_line = format!("{}x{}  {:.1} MB  {zoom:.0}%", img.0, img.1, bytes as f64 / 1048576.0);
                 let place = format!("{} of {}", folder.index + 1, folder.files.len());
                 editor::draw_info(&mut canvas, &[name, size_line, place], dpi);
+            }
+            if arrows {
+                editor::draw_arrows(&mut canvas, self.over_arrow, dpi);
             }
             if let Some(t) = &self.toast {
                 editor::draw_toast(&mut canvas, &t.text, dpi);
@@ -571,7 +602,7 @@ impl App {
 
     /// Left button in markup mode: the toolbar first, then the picture.
     fn markup_press(&mut self) {
-        let dpi = self.gfx.as_ref().map_or(1.0, |g| g.window.scale_factor() as f32);
+        let dpi = self.dpi();
         let (cx, cy) = (self.cursor.x as i32, self.cursor.y as i32);
         let hit = editor::toolbar(dpi).into_iter().rev().find(|&(x, y, w, h, _)| cx >= x && cx < x + w && cy >= y && cy < y + h);
         let point = self.image_point(self.cursor);
@@ -906,7 +937,8 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y / 60.0,
                 };
-                if self.mods.control_key() || self.mods.super_key() {
+                // The wheel zooms; with Ctrl (Cmd) held it moves between pictures.
+                if !(self.mods.control_key() || self.mods.super_key()) {
                     self.zoom_by(1.2f64.powf(lines), true);
                 } else {
                     // Touchpads send fractions of a notch.
@@ -918,9 +950,11 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
+            WindowEvent::CursorLeft { .. } => self.point(false),
             WindowEvent::CursorMoved { position, .. } => {
                 let delta = (position.x - self.cursor.x, position.y - self.cursor.y);
                 self.cursor = position;
+                self.point(true);
                 let win = self.size();
                 if self.editor.as_ref().is_some_and(|e| e.markup.is_some()) {
                     if let (true, Some((x, y, _))) = (self.dragging, self.image_point(position)) {
@@ -937,6 +971,13 @@ impl ApplicationHandler<UserEvent> for App {
                         self.view.center = self.view.clamped_center(win, img);
                         self.redraw();
                     }
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.over_arrow.is_some() => {
+                // Not a drag, and not half of a double click.
+                self.last_click = None;
+                if let Some(offset) = self.over_arrow {
+                    self.step(offset);
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {

@@ -316,6 +316,8 @@ mod win {
                 let pressed = keys.iter().try_for_each(|k| if let Some(ms) = k.strip_prefix("wait:") {
                     std::thread::sleep(Duration::from_millis(ms.parse()?));
                     Ok(())
+                } else if let Some((verb, args)) = k.split_once(':').filter(|(v, _)| matches!(*v, "wheel" | "ctrlwheel" | "move" | "click" | "leave")) {
+                    ctl::mouse(&h, verb, args)
                 } else { match k.strip_prefix("drag:").and_then(|d| d.split_once(',')) {
                     Some((x, y)) => ctl::drag(&h, x.parse()?, y.parse()?),
                     None => ctl::key(&h, std::slice::from_ref(k)),
@@ -554,6 +556,32 @@ mod win {
         let held = ctrl == "ctrl";
         let wp = (((n * 120) as i16 as u16 as usize) << 16) | if held { 8 } else { 0 };
         with_modifiers(h, held, false, || post_mouse(h, WM_MOUSEWHEEL, wp, (r.left + r.right) / 2, (r.top + r.bottom) / 2));
+        Ok(())
+    }
+
+    /// `wheel:N`, `ctrlwheel:N`, `leave:`, and `move:x,y` / `click:x,y` in client pixels
+    /// (negative counts from the right or bottom edge).
+    pub fn mouse(hwnd: &str, verb: &str, args: &str) -> R<()> {
+        let h = target(hwnd);
+        match verb {
+            "wheel" => return wheel(hwnd, args, ""),
+            "ctrlwheel" => return wheel(hwnd, args, "ctrl"),
+            "leave" => post_mouse(h, 0x02A3, 0, 0, 0),
+            _ => {
+                let (x, y) = args.split_once(',').ok_or("x,y")?;
+                let mut r = RECT::default();
+                // SAFETY: plain query.
+                unsafe { GetClientRect(h, &mut r)? };
+                let from = |v: i32, size: i32| if v < 0 { size + v } else { v };
+                let (x, y) = (from(x.parse()?, r.right), from(y.parse()?, r.bottom));
+                post_mouse(h, WM_MOUSEMOVE, 0, x, y);
+                if verb == "click" {
+                    post_mouse(h, WM_LBUTTONDOWN, 1, x, y);
+                    post_mouse(h, WM_LBUTTONUP, 0, x, y);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
         Ok(())
     }
 

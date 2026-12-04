@@ -17,15 +17,17 @@
 
 Time from launching the program to the picture appearing, in milliseconds (median of 25 launches; lower is better).
 
-| Image | FastView 0.2.0 | JPEGView 1.3.46 |
+| Image | FastView 0.3.0 | JPEGView 1.3.46 |
 |---|---:|---:|
-| 4K JPEG | **216** | 242 |
+| 4K JPEG | **199** | 338 |
+| 48 MP JPEG | **416** | 870 |
 | 8K PNG | **523** | 1354 |
 | WebP | **263** | 397 |
 | Animated GIF | 131 | not measured |
 | HEIC | **327** | 645 |
 
-- One Windows 11 PC with the CPU at 100% from other work. Your numbers will differ, and the JPEG gap is small enough to be noise.
+- One Windows 11 PC with the CPU at 100% from other work. Your numbers will differ.
+- The JPEG rows were measured on 0.3.0; the PNG, WebP, GIF and HEIC rows on 0.2.0, whose handling of those formats did not change.
 - Windows open on a hidden desktop during the test. The benchmark could not detect JPEGView's GIF there.
 - Windows Photos cannot run on a hidden desktop. In the 0.1.0 test, with a different method, it took 1.0 to 1.5 seconds.
 - Method and tools: [bench/README.md](bench/README.md).
@@ -54,9 +56,9 @@ Reopening after you close the window (Windows, the hidden process still running)
 
 | Action | Keys |
 |---|---|
-| Next / previous image | Arrow keys, mouse wheel |
+| Next / previous image | Arrow keys, Ctrl+wheel, on-screen arrows |
 | First / last image | Home, End |
-| Zoom | Ctrl+wheel, `+`, `-` |
+| Zoom | Mouse wheel, `+`, `-` |
 | Pan | Drag |
 | Fit / actual size | `0` / `1`, double-click toggles |
 | Fullscreen | `F` or F11 |
@@ -95,7 +97,7 @@ Closing the window hides it, and the process waits 30 minutes for the next pictu
 
 ### Windows
 
-1. Download `fastview-0.2.0-windows-x64.zip` from [Releases](https://github.com/finalpantasy/fastview-image-viewer/releases/latest) and unzip it.
+1. Download `fastview-0.3.0-windows-x64.zip` from [Releases](https://github.com/finalpantasy/fastview-image-viewer/releases/latest) and unzip it.
 2. In that folder, run `powershell -ExecutionPolicy Bypass -File install.ps1`.
 
 It installs for your account only (no admin rights) and registers FastView as an image viewer. Add `-AddToPath` to use `fastview` in any terminal, and `-Uninstall` to remove it.
@@ -108,7 +110,7 @@ It installs for your account only (no admin rights) and registers FastView as an
 
 ### Linux (x86_64)
 
-1. Download `fastview-0.2.0-linux-x86_64.tar.gz` and extract it.
+1. Download `fastview-0.3.0-linux-x86_64.tar.gz` and extract it.
 2. Run `sh install.sh`. It copies the program to `~/.local/bin`, adds a desktop entry and sets it as the default for common image types with `xdg-mime`.
 
 The binary was built on Ubuntu with glibc 2.43, so it needs a recent distribution; on older ones, build from source. HEIC works on Linux through the built-in decoder. TIFF and RAW are not supported there.

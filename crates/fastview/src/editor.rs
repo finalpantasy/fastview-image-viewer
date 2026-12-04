@@ -213,6 +213,34 @@ pub fn draw_toolbar(canvas: &mut Canvas, markup: &Markup, dpi: f32) {
     }
 }
 
+/// The previous and next buttons: center x of each and their shared radius.
+fn arrows(width: usize, dpi: f32) -> [(f32, isize); 2] {
+    let inset = ARROW_RADIUS * dpi + 16.0 * dpi;
+    [(inset, -1), (width as f32 - inset, 1)]
+}
+
+const ARROW_RADIUS: f32 = 26.0;
+
+/// Which arrow is under the pointer: -1 previous, 1 next.
+pub fn arrow_at(win: (u32, u32), dpi: f32, at: (f64, f64)) -> Option<isize> {
+    let (x, y) = (at.0 as f32, at.1 as f32 - win.1 as f32 / 2.0);
+    arrows(win.0 as usize, dpi).into_iter().find(|a| (x - a.0).hypot(y) <= ARROW_RADIUS * dpi).map(|a| a.1)
+}
+
+/// A translucent disc with a chevron at each side, darker under the pointer.
+pub fn draw_arrows(canvas: &mut Canvas, over: Option<isize>, dpi: f32) {
+    let y = canvas.height as f32 / 2.0;
+    for (x, offset) in arrows(canvas.width, dpi) {
+        let mut shape = |tool, color, width, points| canvas.shape(&Shape { tool, color, width: width * dpi, points, text: String::new() }, 1.0, (0.0, 0.0));
+        // A marker dot is translucent and has twice its width as radius.
+        for _ in 0..if over == Some(offset) { 3 } else { 1 } {
+            shape(Tool::Marker, [0, 0, 0], ARROW_RADIUS / 2.0, vec![(x, y)]);
+        }
+        let d = offset as f32 * 5.0 * dpi;
+        shape(Tool::Pen, [255, 255, 255], 3.0, vec![(x - d, y - 10.0 * dpi), (x + d, y), (x - d, y + 10.0 * dpi)]);
+    }
+}
+
 /// White text on a dark box.
 fn label(canvas: &mut Canvas, (x, y): (i32, i32), text: &str, dpi: f32) {
     let h = 16.0 * dpi;

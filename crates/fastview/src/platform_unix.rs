@@ -131,3 +131,7 @@ pub fn hide(window: &Window) {
 }
 
 pub fn trim_memory() {}
+
+pub fn desktop_suffix() -> String {
+    String::new()
+}

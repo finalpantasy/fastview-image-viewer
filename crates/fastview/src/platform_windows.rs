@@ -216,3 +216,19 @@ pub fn trim_memory() {
     // SAFETY: the pseudo handle of this process; (-1, -1) means "empty the working set".
     unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
 }
+
+/// Empty on the normal desktop, otherwise "-<desktop name>".
+pub fn desktop_suffix() -> String {
+    use windows_sys::Win32::System::StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_NAME};
+    let mut buf = [0u16; 128];
+    // SAFETY: the buffer size is passed in bytes.
+    unsafe {
+        let desktop = GetThreadDesktop(windows_sys::Win32::System::Threading::GetCurrentThreadId());
+        GetUserObjectInformationW(desktop as _, UOI_NAME, buf.as_mut_ptr().cast(), 256, std::ptr::null_mut());
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    match String::from_utf16_lossy(&buf[..n]).as_str() {
+        "" | "Default" => String::new(),
+        other => format!("-{other}"),
+    }
+}

@@ -4,6 +4,9 @@
 //!   fvbench heic <src.jpg> <dst.heic>
 //!   fvbench run [--runs N] --app name=<exe|photos> ... <image> ...
 
+#[cfg(windows)]
+mod desktop;
+
 #[cfg(not(windows))]
 fn main() {
     eprintln!("fvbench is Windows only");
@@ -20,6 +23,7 @@ fn main() {
 #[cfg(windows)]
 mod win {
     use std::collections::HashSet;
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -34,18 +38,20 @@ mod win {
     use windows::Win32::System::Threading::*;
     use windows::Win32::UI::HiDpi::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    use windows::Win32::UI::Shell::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     type R<T> = Result<T, Box<dyn std::error::Error>>;
 
     pub fn main() -> R<()> {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if !matches!(args.first().map(String::as_str), Some("heic" | "decode")) {
+            crate::desktop::ensure_hidden();
+        }
         // SAFETY: process-wide setup before any window or COM use.
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let args: Vec<String> = std::env::args().skip(1).collect();
         match args.first().map(String::as_str) {
             Some("heic") if args.len() == 3 => heic(Path::new(&args[1]), Path::new(&args[2])),
             Some("decode") if args.len() == 2 => {
@@ -67,7 +73,13 @@ mod win {
             Some("drag") if args.len() == 4 => ctl::drag(&args[1], args[2].parse()?, args[3].parse()?),
             Some("shot") if args.len() == 3 => ctl::shot(&args[1], Path::new(&args[2])),
             Some("wheel") if args.len() == 4 => ctl::wheel(&args[1], &args[2], &args[3]),
+            // snap <exe> <image> <out.bmp> [keys...]: open, press, capture, close.
+            Some("snap") if args.len() >= 4 => snap(&args[1], Path::new(&args[2]), Path::new(&args[3]), &args[4..]),
             Some("run") => run(&args[1..]),
+            // Run any program on the hidden desktop and wait for it.
+            Some("hidden") if args.len() > 1 => {
+                std::process::exit(Command::new(&args[1]).args(&args[2..]).status()?.code().unwrap_or(1))
+            }
             _ => Err("usage: heic <src> <dst> | run [--runs N] --app name=exe ... images".into()),
         }
     }
@@ -117,7 +129,6 @@ mod win {
     struct Screen {
         dc: HDC,
         mem: HDC,
-        bmp: HBITMAP,
     }
 
     impl Screen {
@@ -126,59 +137,44 @@ mod win {
             unsafe {
                 let dc = GetDC(None);
                 let mem = CreateCompatibleDC(Some(dc));
-                let bmp = CreateCompatibleBitmap(dc, 8, 8);
-                SelectObject(mem, bmp.into());
-                Screen { dc, mem, bmp }
+                Screen { dc, mem }
             }
         }
 
-        /// Is the screen magenta at this point?
-        fn marker(&self, x: i32, y: i32) -> bool {
-            let _ = self.bmp;
-            // SAFETY: 8x8 blit into our own bitmap.
+        /// Is the marker color at the window's center (or beside it, past a spinner)?
+        /// Nothing is composited on a hidden desktop, so the window renders itself.
+        fn marker(&self, h: HWND, w: i32, hgt: i32) -> bool {
+            // SAFETY: bitmap created, used and deleted here.
             unsafe {
-                if BitBlt(self.mem, 0, 0, 8, 8, Some(self.dc), x - 4, y - 4, SRCCOPY).is_err() {
-                    return false;
-                }
-                [(1, 1), (4, 4), (6, 6)].iter().all(|&(px, py)| {
-                    let c = GetPixel(self.mem, px, py).0;
+                let bmp = CreateCompatibleBitmap(self.dc, w, hgt);
+                let old = SelectObject(self.mem, bmp.into());
+                let magenta = |x: i32, y: i32| {
+                    let c = GetPixel(self.mem, x, y).0;
                     let (r, g, b) = (c & 255, (c >> 8) & 255, (c >> 16) & 255);
                     r > 170 && g < 90 && b > 170
-                })
+                };
+                let found = PrintWindow(h, self.mem, PRINT_WINDOW_FLAGS(2)).as_bool()
+                    && [w / 2, w / 2 - w / 12].iter().any(|&x| [(-3, -3), (0, 0), (2, 2)].iter().all(|&(dx, dy)| magenta(x + dx, hgt / 2 + dy)));
+                SelectObject(self.mem, old);
+                let _ = DeleteObject(bmp.into());
+                found
             }
         }
     }
 
     enum Pid {
         Child(std::process::Child),
-        Activated(u32),
     }
 
     fn launch(app: &str, image: &Path) -> R<Pid> {
         if app == "photos" {
-            let known: HashSet<u32> = processes().iter().map(|p| p.0).collect();
-            // Photos only opens a given file through its protocol (or as the default app).
-            let uri = HSTRING::from(format!("ms-photos:viewer?fileName={}", image.display()));
-            // SAFETY: both strings outlive the call.
-            unsafe {
-                let r = ShellExecuteW(None, &HSTRING::from("open"), &uri, None, None, SW_SHOWNORMAL);
-                if r.0 as usize <= 32 {
-                    return Err("cannot launch Photos".into());
-                }
-            }
-            // Photos.exe processes that did not exist before the launch are ours.
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if let Some(p) = processes().iter().find(|p| p.2.eq_ignore_ascii_case("Photos.exe") && !known.contains(&p.0)) {
-                    return Ok(Pid::Activated(p.0));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            return Err("Photos did not start".into());
+            // Shell activation would open Photos on the user's own desktop.
+            return Err("Photos cannot run on the hidden desktop".into());
         }
         let child = Command::new(app)
             .arg(image)
             .env("FASTVIEW_INSTANCE", "fvbench")
+            .env("FASTVIEW_RESIDENT", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -256,13 +252,10 @@ mod win {
 
     fn sample(screen: &Screen, app: &str, image: &Path) -> R<Option<Sample>> {
         let before: HashSet<isize> = windows_now().into_iter().collect();
-        let before_pids: HashSet<u32> = processes().iter().map(|p| p.0).collect();
-        let mut raised = HashSet::new();
-        let start = Instant::now();
+                let start = Instant::now();
         let mut handle = launch(app, image)?;
         let pid = match &handle {
             Pid::Child(c) => c.id(),
-            Pid::Activated(p) => *p,
         };
         let mut shown = None;
         'wait: while start.elapsed() < Duration::from_secs(10) {
@@ -277,14 +270,8 @@ mod win {
                     if GetWindowRect(h, &mut r).is_err() || r.right - r.left < 300 || r.bottom - r.top < 300 {
                         continue;
                     }
-                    if raised.insert(w) {
-                        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-                        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
-                    }
                 }
-                let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-                // The center and a point beside it, in case a spinner or overlay covers one.
-                if screen.marker(cx, cy) || screen.marker(cx - (r.right - r.left) / 12, cy) {
+                if screen.marker(h, r.right - r.left, r.bottom - r.top) {
                     shown = Some(start.elapsed().as_secs_f64() * 1000.0);
                     break 'wait;
                 }
@@ -297,18 +284,44 @@ mod win {
             Sample { ms, ws, private }
         });
         kill(pid);
-        if app == "photos" {
-            // Photos relaunches itself; end any new Photos.exe that did not exist at the start.
-            for p in processes().iter().filter(|p| p.2.eq_ignore_ascii_case("Photos.exe") && !before_pids.contains(&p.0)) {
-                kill(p.0);
-            }
-        }
-        if let Pid::Child(c) = &mut handle {
-            let _ = c.wait();
-        }
+        let Pid::Child(c) = &mut handle;
+        let _ = c.wait();
         // Let the desktop repaint so the next run cannot see leftover pixels.
         std::thread::sleep(Duration::from_millis(700));
         Ok(result)
+    }
+
+    fn snap(app: &str, image: &Path, out: &Path, keys: &[String]) -> R<()> {
+        let before: HashSet<isize> = windows_now().into_iter().collect();
+        let image = std::path::absolute(image)?;
+        let Pid::Child(mut child) = launch(app, &image)?;
+        let start = Instant::now();
+        let mut found = None;
+        while found.is_none() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+            found = windows_now().into_iter().filter(|w| !before.contains(w)).find(|&w| {
+                let mut pid = 0;
+                let mut r = RECT::default();
+                // SAFETY: plain queries on a window that may vanish.
+                unsafe {
+                    GetWindowThreadProcessId(HWND(w as *mut _), Some(&mut pid));
+                    GetWindowRect(HWND(w as *mut _), &mut r).is_ok() && pid == child.id() && r.right - r.left > 300
+                }
+            });
+        }
+        let result = match found {
+            Some(w) => {
+                std::thread::sleep(Duration::from_millis(1500));
+                let h = w.to_string();
+                let pressed = if keys.is_empty() { Ok(()) } else { ctl::key(&h, keys) };
+                std::thread::sleep(Duration::from_millis(500));
+                pressed.and_then(|_| ctl::shot(&h, out))
+            }
+            None => Err("no window appeared".into()),
+        };
+        kill(child.id());
+        let _ = child.wait();
+        result
     }
 
     fn p90(mut v: Vec<f64>) -> f64 {
@@ -455,6 +468,7 @@ mod win {
         for k in keys {
             // Accept names, or a single character, or ctrl+<char>.
             let (ctrl, k) = k.strip_prefix("ctrl+").map_or((false, k.as_str()), |r| (true, r));
+            let (shift, k) = k.strip_prefix("shift+").map_or((false, k), |r| (true, r));
             let vk = match k {
                 "right" => VK_RIGHT.0,
                 "left" => VK_LEFT.0,
@@ -467,60 +481,55 @@ mod win {
                 "f11" => VK_F11.0,
                 "+" | "=" => 0xBB,
                 "-" => 0xBD,
+                "[" => 0xDB,
+                "]" => 0xDD,
                 s if s.len() == 1 => s.to_ascii_uppercase().as_bytes()[0] as u16,
                 _ => return Err(format!("unknown key {k}").into()),
             };
-            if ctrl || k.len() == 1 {
-                real_ctrl(h, vk, None, ctrl)?;
-                continue;
-            }
-            // SAFETY: posting input messages to a window of another process.
-            unsafe {
-                if ctrl {
-                    let _ = PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_CONTROL.0 as usize), LPARAM(0));
-                }
-                let _ = PostMessageW(Some(h), WM_KEYDOWN, WPARAM(vk as usize), LPARAM(0));
-                let _ = PostMessageW(Some(h), WM_KEYUP, WPARAM(vk as usize), LPARAM(0));
-                if ctrl {
-                    let _ = PostMessageW(Some(h), WM_KEYUP, WPARAM(VK_CONTROL.0 as usize), LPARAM(0));
-                }
-            }
-            std::thread::sleep(Duration::from_millis(150));
+            with_modifiers(h, ctrl, shift, || post_key(h, vk));
         }
         Ok(())
     }
 
-    /// Real (global) input with Ctrl held, since window messages carry no modifier state.
-    fn real_ctrl(h: HWND, vk: u16, wheel: Option<i32>, ctrl: bool) -> R<()> {
-        let key = |vk: u16, up: bool| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
-        };
-        // SAFETY: foreground and synthesize input for this interactive test.
+    /// Post to the window only; nothing here can reach the user's active desktop. Modifier
+    /// keys are read from thread state, so share ours with the target while it handles them.
+    fn with_modifiers(h: HWND, ctrl: bool, shift: bool, act: impl FnOnce()) {
+        // SAFETY: attach and detach around plain keyboard state calls.
         unsafe {
-            let _ = SetForegroundWindow(h);
-            std::thread::sleep(Duration::from_millis(200));
-            if wheel.is_some() {
-                let mut r = RECT::default();
-                let _ = GetWindowRect(h, &mut r);
-                let _ = SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-                std::thread::sleep(Duration::from_millis(100));
+            let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(h, None));
+            let attached = AttachThreadInput(me, them, true).as_bool();
+            let mut state = [0u8; 256];
+            let _ = GetKeyboardState(&mut state);
+            for (on, vk) in [(ctrl, VK_CONTROL), (ctrl, VK_LCONTROL), (shift, VK_SHIFT), (shift, VK_LSHIFT)] {
+                state[vk.0 as usize] = if on { 0x80 } else { 0 };
             }
-            let mut seq = if ctrl { vec![key(VK_CONTROL.0, false)] } else { vec![] };
-            match wheel {
-                Some(d) => seq.push(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: d as u32, dwFlags: MOUSEEVENTF_WHEEL, ..Default::default() } } }),
-                None => {
-                    seq.push(key(vk, false));
-                    seq.push(key(vk, true));
-                }
+            let _ = SetKeyboardState(&state);
+            act();
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = SetKeyboardState(&[0; 256]);
+            if attached {
+                let _ = AttachThreadInput(me, them, false);
             }
-            if ctrl {
-                seq.push(key(VK_CONTROL.0, true));
-            }
-            SendInput(&seq, size_of::<INPUT>() as i32);
         }
-        std::thread::sleep(Duration::from_millis(250));
-        Ok(())
+    }
+
+    fn post_key(h: HWND, vk: u16) {
+        // SAFETY: posting input messages to a window of another process.
+        unsafe {
+            let scan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as isize;
+            let extended = matches!(vk, 0x21..=0x28 | 0x2E) as isize;
+            let lp = 1 | scan << 16 | extended << 24;
+            let _ = PostMessageW(Some(h), WM_KEYDOWN, WPARAM(vk as usize), LPARAM(lp));
+            let _ = PostMessageW(Some(h), WM_KEYUP, WPARAM(vk as usize), LPARAM(lp | 3 << 30));
+        }
+    }
+
+    fn post_mouse(h: HWND, message: u32, wparam: usize, x: i32, y: i32) {
+        let lp = ((y as i16 as u16 as isize) << 16) | (x as i16 as u16 as isize);
+        // SAFETY: posting input messages to a window of another process.
+        unsafe {
+            let _ = PostMessageW(Some(h), message, WPARAM(wparam), LPARAM(lp));
+        }
     }
 
     /// Wheel notches (positive = up) at the window center, optionally with Ctrl held.
@@ -528,49 +537,33 @@ mod win {
         let h = target(hwnd);
         let n: i32 = notches.parse()?;
         let mut r = RECT::default();
-        // SAFETY: posting a wheel message with screen coordinates.
-        unsafe {
-            let _ = GetWindowRect(h, &mut r);
-            let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-            if ctrl == "ctrl" {
-                return real_ctrl(h, VK_CONTROL.0, Some(n * 120), true);
-            }
-            let keys: usize = if ctrl == "ctrl" { 0x0008 } else { 0 };
-            let wp = (((n * 120) as i16 as u16 as usize) << 16) | keys;
-            let lp = ((y as i16 as u16 as isize) << 16) | (x as i16 as u16 as isize);
-            let _ = PostMessageW(Some(h), WM_MOUSEWHEEL, WPARAM(wp), LPARAM(lp));
-        }
+        // SAFETY: plain query.
+        unsafe { GetWindowRect(h, &mut r)? };
+        let held = ctrl == "ctrl";
+        let wp = (((n * 120) as i16 as u16 as usize) << 16) | if held { 8 } else { 0 };
+        with_modifiers(h, held, false, || post_mouse(h, WM_MOUSEWHEEL, wp, (r.left + r.right) / 2, (r.top + r.bottom) / 2));
         Ok(())
     }
 
-    /// Left-button drag from the window center by (dx, dy) screen pixels, with real input.
+    /// Left-button drag from the window center by (dx, dy) client pixels.
     pub fn drag(hwnd: &str, dx: i32, dy: i32) -> R<()> {
         let h = target(hwnd);
         let mut r = RECT::default();
-        let mouse = |flags: MOUSE_EVENT_FLAGS| INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
-        };
-        // SAFETY: foreground and synthesize input for this interactive test.
-        unsafe {
-            let _ = SetForegroundWindow(h);
-            std::thread::sleep(Duration::from_millis(200));
-            GetWindowRect(h, &mut r)?;
-            let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-            let _ = SetCursorPos(x, y);
-            std::thread::sleep(Duration::from_millis(100));
-            SendInput(&[mouse(MOUSEEVENTF_LEFTDOWN)], size_of::<INPUT>() as i32);
-            for i in 1..=10 {
-                let _ = SetCursorPos(x + dx * i / 10, y + dy * i / 10);
-                std::thread::sleep(Duration::from_millis(30));
-            }
-            SendInput(&[mouse(MOUSEEVENTF_LEFTUP)], size_of::<INPUT>() as i32);
+        // SAFETY: plain query.
+        unsafe { GetClientRect(h, &mut r)? };
+        let (x, y) = (r.right / 2, r.bottom / 2);
+        post_mouse(h, WM_MOUSEMOVE, 0, x, y);
+        post_mouse(h, WM_LBUTTONDOWN, 1, x, y);
+        for i in 1..=10 {
+            post_mouse(h, WM_MOUSEMOVE, 1, x + dx * i / 10, y + dy * i / 10);
+            std::thread::sleep(Duration::from_millis(30));
         }
+        post_mouse(h, WM_LBUTTONUP, 0, x + dx, y + dy);
         std::thread::sleep(Duration::from_millis(250));
         Ok(())
     }
 
-    /// Save the window's on-screen pixels as a BMP.
+    /// Save the window's own rendering as a BMP.
     pub fn shot(hwnd: &str, out: &Path) -> R<()> {
         let h = target(hwnd);
         let mut r = RECT::default();
@@ -582,7 +575,9 @@ mod win {
             let mem = CreateCompatibleDC(Some(screen));
             let bmp = CreateCompatibleBitmap(screen, w, hgt);
             SelectObject(mem, bmp.into());
-            BitBlt(mem, 0, 0, w, hgt, Some(screen), r.left, r.top, SRCCOPY)?;
+            if !PrintWindow(h, mem, PRINT_WINDOW_FLAGS(2)).as_bool() {
+                return Err("PrintWindow failed".into());
+            }
             let mut bi = BITMAPINFO::default();
             bi.bmiHeader = BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: hgt, biPlanes: 1, biBitCount: 24, ..Default::default() };
             let stride = ((w * 3 + 3) / 4 * 4) as usize;

@@ -172,7 +172,9 @@ fn main() {
 
 /// FASTVIEW_INSTANCE gives tests a private namespace.
 fn instance_name() -> String {
-    std::env::var("FASTVIEW_INSTANCE").unwrap_or_else(|_| "fastview".into())
+    let name = std::env::var("FASTVIEW_INSTANCE").unwrap_or_else(|_| "fastview".into());
+    // One instance per desktop: a window cannot be handed to a desktop it is not on.
+    name + &platform::desktop_suffix()
 }
 
 /// Stage timing, appended to the FASTVIEW_TIMING log.

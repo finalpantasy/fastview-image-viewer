@@ -19,15 +19,15 @@ Time from launching the program to the picture appearing, in milliseconds (media
 
 | Image | FastView 0.3.0 | JPEGView 1.3.46 |
 |---|---:|---:|
-| 4K JPEG | **199** | 338 |
-| 48 MP JPEG | **416** | 870 |
+| 4K JPEG | **143** | 338 |
+| 48 MP JPEG | **302** | 870 |
 | 8K PNG | **523** | 1354 |
 | WebP | **263** | 397 |
 | Animated GIF | 131 | not measured |
 | HEIC | **327** | 645 |
 
 - One Windows 11 PC with the CPU at 100% from other work. Your numbers will differ.
-- The JPEG rows were measured on 0.3.0; the PNG, WebP, GIF and HEIC rows on 0.2.0, whose handling of those formats did not change.
+- The JPEG rows were measured on 0.3.0 in 30 alternating launches; AVIF opens in about 350 ms and JPEG XL in about 300 ms (measured with the PC in use); the PNG, WebP, GIF and HEIC rows on 0.2.0, whose handling of those formats did not change.
 - Windows open on a hidden desktop during the test. The benchmark could not detect JPEGView's GIF there.
 - Windows Photos cannot run on a hidden desktop. In the 0.1.0 test, with a different method, it took 1.0 to 1.5 seconds.
 - Method and tools: [bench/README.md](bench/README.md).
@@ -46,7 +46,7 @@ Reopening after you close the window (Windows, the hidden process still running)
 - EXIF orientation and ICC color profiles are applied.
 - On Windows, closing the window keeps a hidden process ready so the next picture opens sooner.
 - `--info` prints image details as JSON without opening a window.
-- A single Windows executable of about 9 MB.
+- A Windows program of about 4 MB, plus a 5 MB library that loads only when you open an AVIF, JPEG XL or animated PNG.
 
 ![Zoomed in to 156 percent](docs/media/zoom.png)
 
@@ -132,9 +132,9 @@ Then pick an image in Finder, choose Get Info, set "Open with" to fastview and c
 cargo build --release
 ```
 
-JPEG decoding uses libjpeg-turbo, compiled from source on Windows and Linux, so the build needs CMake, a C compiler and, on x86, NASM.
+JPEG decoding uses libjpeg-turbo, compiled from source on Windows and Linux, so the build needs CMake, a C compiler and, on x86, NASM. `cargo build --release` produces `fastview` and, beside it, the decoder library `fastview_codecs` (`.dll`, `.so` or `.dylib`); keep the two files together.
 
-The workspace has three crates: `crates/core` (decoders, cache, folder navigation, single instance), `crates/fastview` (the window, using winit and softbuffer with SIMD scaling) and `crates/bench` (the Windows benchmark tool).
+The workspace has these crates: `crates/core` (decoders, cache, folder navigation, single instance), `crates/codecs` (AVIF, JPEG XL and animated PNG, loaded on first use), `crates/fastview` (the window, using winit and softbuffer with SIMD scaling) and `crates/bench` (the Windows benchmark tool).
 
 ## For scripts and agents
 

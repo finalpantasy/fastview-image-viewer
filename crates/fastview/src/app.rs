@@ -2,7 +2,7 @@
 use crate::platform;
 use crate::view::{Painter, View, Zoom};
 use fastview_core::cache::Loader;
-use fastview_core::decode::Image;
+use fastview_core::decode::{Frame, GifPlayer, Image};
 use fastview_core::instance::Server;
 use fastview_core::nav::Folder;
 use std::num::NonZeroU32;
@@ -40,6 +40,9 @@ struct App {
     view: View,
     frame: usize,
     next_frame: Option<Instant>,
+    /// Streams later GIF frames; `anim` holds the one on screen (frame 0 lives in the image).
+    player: Option<GifPlayer>,
+    anim: Option<Arc<Image>>,
     mods: ModifiersState,
     cursor: PhysicalPosition<f64>,
     dragging: bool,
@@ -83,6 +86,8 @@ pub fn run(server: Server, path: Option<PathBuf>, start: Instant) -> Result<(), 
         view: View::fit(),
         frame: 0,
         next_frame: None,
+        player: None,
+        anim: None,
         mods: ModifiersState::empty(),
         cursor: PhysicalPosition::new(0.0, 0.0),
         dragging: false,
@@ -148,7 +153,9 @@ impl App {
                     self.frame = 0;
                 }
                 self.error = None;
-                self.next_frame = (image.complete && image.frames.len() > 1)
+                self.anim = None;
+                self.player = image.stream.clone().and_then(|s| Self::fresh_player(s));
+                self.next_frame = ((image.complete && image.frames.len() > 1) || self.player.is_some())
                     .then(|| Instant::now() + Duration::from_millis(image.frames[0].delay_ms as u64));
                 self.shown = Some((path, image));
             }
@@ -207,7 +214,8 @@ impl App {
         }
         crate::mark(self.start, "paint_begin");
         let Ok(mut buf) = gfx.surface.buffer_mut() else { return };
-        self.painter.paint(&mut buf, size, self.shown.as_ref().map(|(_, i)| &**i), self.frame, self.view);
+        let shown = self.anim.as_deref().or(self.shown.as_ref().map(|(_, i)| &**i));
+        self.painter.paint(&mut buf, size, shown, self.frame, self.view);
         crate::mark(self.start, "scaled");
         if reveal {
             gfx.window.set_visible(true);
@@ -281,8 +289,15 @@ impl App {
         }
     }
 
+    /// A decoder positioned after frame 0 (which the image itself holds).
+    fn fresh_player(stream: Arc<Vec<u8>>) -> Option<GifPlayer> {
+        let mut p = GifPlayer::new(stream).ok()?;
+        p.next_frame()?;
+        Some(p)
+    }
+
     fn copy(&mut self) {
-        let Some((_, image)) = &self.shown else { return };
+        let Some((_, image)) = self.anim.as_ref().map(|a| (0, a)).or(self.shown.as_ref().map(|(_, i)| (0, i))) else { return };
         let frame = &image.frames[self.frame.min(image.frames.len() - 1)];
         let ok = self.gfx.as_ref().is_some_and(|g| platform::copy_image(&g.window, image.width, image.height, &frame.bgra));
         self.note = Some(if ok { "copied" } else { "copy failed" });
@@ -449,7 +464,37 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let Some((_, image)) = &self.shown else { return };
-        if image.frames.len() < 2 || self.next_frame.is_none() {
+        if self.next_frame.is_none() {
+            return;
+        }
+        if let Some(player) = &mut self.player {
+            let delay = match player.next_frame() {
+                Some((bgra, delay_ms)) => {
+                    let (width, height) = player.size();
+                    self.anim = Some(Arc::new(Image {
+                        width,
+                        height,
+                        frames: vec![Frame { bgra, delay_ms }],
+                        has_alpha: true,
+                        complete: true,
+                        stream: None,
+                    }));
+                    delay_ms
+                }
+                None => {
+                    // End of the loop: back to frame 0 and a fresh decoder.
+                    self.anim = None;
+                    self.player = image.stream.clone().and_then(|s| Self::fresh_player(s));
+                    image.frames[0].delay_ms
+                }
+            };
+            self.next_frame = Some(Instant::now() + Duration::from_millis(delay as u64));
+            if let Some(g) = &self.gfx {
+                g.window.request_redraw();
+            }
+            return;
+        }
+        if image.frames.len() < 2 {
             return;
         }
         self.frame = (self.frame + 1) % image.frames.len();

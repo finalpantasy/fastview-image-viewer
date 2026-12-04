@@ -64,6 +64,7 @@ mod win {
             }
             Some("windows") if args.len() == 2 => ctl::list(&args[1]),
             Some("key") if args.len() >= 3 => ctl::key(&args[1], &args[2..]),
+            Some("drag") if args.len() == 4 => ctl::drag(&args[1], args[2].parse()?, args[3].parse()?),
             Some("shot") if args.len() == 3 => ctl::shot(&args[1], Path::new(&args[2])),
             Some("wheel") if args.len() == 4 => ctl::wheel(&args[1], &args[2], &args[3]),
             Some("run") => run(&args[1..]),
@@ -310,6 +311,11 @@ mod win {
         Ok(result)
     }
 
+    fn p90(mut v: Vec<f64>) -> f64 {
+        v.sort_by(f64::total_cmp);
+        v.get(((v.len() as f64 * 0.9).ceil() as usize).saturating_sub(1)).copied().unwrap_or(f64::NAN)
+    }
+
     fn median(mut v: Vec<f64>) -> f64 {
         v.sort_by(f64::total_cmp);
         if v.is_empty() {
@@ -350,8 +356,8 @@ mod win {
         }
         eprintln!("user idle for {} s", idle_seconds());
         let screen = Screen::new();
-        println!("| image | viewer | first pixel ms (median) | min | max | working set MB | private MB | ok runs |");
-        println!("|---|---|---|---|---|---|---|---|");
+        println!("| image | viewer | first pixel ms (median) | p90 | min | max | working set MB | private MB | ok runs |");
+        println!("|---|---|---|---|---|---|---|---|---|");
         for image in &images {
             let name = image.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let mut results: Vec<Vec<Sample>> = apps.iter().map(|_| Vec::new()).collect();
@@ -379,9 +385,10 @@ mod win {
                 }
                 let ms: Vec<f64> = r.iter().map(|s| s.ms).collect();
                 println!(
-                    "| {name} | {} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {}/{runs} |",
+                    "| {name} | {} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {}/{runs} |",
                     app.0,
                     median(ms.clone()),
+                    p90(ms.clone()),
                     ms.iter().copied().fold(f64::MAX, f64::min),
                     ms.iter().copied().fold(0.0, f64::max),
                     median(r.iter().map(|s| s.ws).collect()),
@@ -458,6 +465,8 @@ mod win {
                 "delete" => VK_DELETE.0,
                 "esc" => VK_ESCAPE.0,
                 "f11" => VK_F11.0,
+                "+" | "=" => 0xBB,
+                "-" => 0xBD,
                 s if s.len() == 1 => s.to_ascii_uppercase().as_bytes()[0] as u16,
                 _ => return Err(format!("unknown key {k}").into()),
             };
@@ -491,6 +500,12 @@ mod win {
         unsafe {
             let _ = SetForegroundWindow(h);
             std::thread::sleep(Duration::from_millis(200));
+            if wheel.is_some() {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(h, &mut r);
+                let _ = SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let mut seq = if ctrl { vec![key(VK_CONTROL.0, false)] } else { vec![] };
             match wheel {
                 Some(d) => seq.push(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: d as u32, dwFlags: MOUSEEVENTF_WHEEL, ..Default::default() } } }),
@@ -525,6 +540,33 @@ mod win {
             let lp = ((y as i16 as u16 as isize) << 16) | (x as i16 as u16 as isize);
             let _ = PostMessageW(Some(h), WM_MOUSEWHEEL, WPARAM(wp), LPARAM(lp));
         }
+        Ok(())
+    }
+
+    /// Left-button drag from the window center by (dx, dy) screen pixels, with real input.
+    pub fn drag(hwnd: &str, dx: i32, dy: i32) -> R<()> {
+        let h = target(hwnd);
+        let mut r = RECT::default();
+        let mouse = |flags: MOUSE_EVENT_FLAGS| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
+        };
+        // SAFETY: foreground and synthesize input for this interactive test.
+        unsafe {
+            let _ = SetForegroundWindow(h);
+            std::thread::sleep(Duration::from_millis(200));
+            GetWindowRect(h, &mut r)?;
+            let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            let _ = SetCursorPos(x, y);
+            std::thread::sleep(Duration::from_millis(100));
+            SendInput(&[mouse(MOUSEEVENTF_LEFTDOWN)], size_of::<INPUT>() as i32);
+            for i in 1..=10 {
+                let _ = SetCursorPos(x + dx * i / 10, y + dy * i / 10);
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            SendInput(&[mouse(MOUSEEVENTF_LEFTUP)], size_of::<INPUT>() as i32);
+        }
+        std::thread::sleep(Duration::from_millis(250));
         Ok(())
     }
 

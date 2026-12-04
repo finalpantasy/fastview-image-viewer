@@ -39,3 +39,9 @@ Windows 11 will not let a program set itself as default; the script prints the c
 `FASTVIEW_TIMING=<file>` appends stage timings; `FASTVIEW_EXIT_AFTER_FIRST=1` quits after the first frame.
 
 Not implemented: color management (ICC), EXIF orientation for non-JPEG formats, APNG animation.
+
+## Notes
+
+- HEIC decodes with the pure-Rust `heic` crate (tile-parallel), falling back to the OS codec
+  (WIC / ImageIO). That crate is AGPL-3.0 or commercial: decide before publishing binaries.
+- Animated GIFs stream one frame at a time (`GifPlayer`), so idle memory is one frame.

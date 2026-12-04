@@ -8,6 +8,7 @@ license = "MIT"
 gif = "0.14.2"
 image-webp = "0.2.5"
 zenwebp = "0.4.6"
+heic = { version = "0.1.6", features = ["parallel"] }
 zune-bmp = "0.5.2"
 zune-core = "0.5.4"
 zune-jpeg = "0.5.15"

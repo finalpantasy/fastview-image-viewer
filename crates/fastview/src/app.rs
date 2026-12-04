@@ -391,8 +391,13 @@ impl ApplicationHandler<UserEvent> for App {
         crate::mark(self.start, "window");
         let cloaked = self.gfx.as_ref().is_some_and(|g| {
             let ok = platform::cloak(&g.window, true);
-            if ok {
+            crate::mark(self.start, "cloak_done");
+            if ok && !platform::show_fast(&g.window) {
                 g.window.set_visible(true);
+            }
+            if ok {
+                // Activate while the image decodes, so activation cost is off the critical path.
+                platform::raise(&g.window);
             }
             ok
         });
@@ -407,9 +412,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.refresh();
         self.paint(!cloaked);
+        crate::mark(self.start, "presented");
         if let (true, Some(g)) = (cloaked, &self.gfx) {
             platform::cloak(&g.window, false);
-            platform::raise(&g.window);
+            crate::mark(self.start, "uncloaked");
             self.cloaked = false;
             self.report_first_pixel();
         }

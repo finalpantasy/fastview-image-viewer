@@ -146,6 +146,18 @@ fn options() -> DecoderOptions {
     DecoderOptions::default().set_max_width(65535).set_max_height(65535)
 }
 
+pub fn webp_zen(data: &[u8]) -> Result<Image> {
+    let (px, w, h) = zenwebp::oneshot::decode_rgba(data).map_err(|e| format!("{e:?}"))?;
+    let (bgra, _) = to_bgra(px, w as usize * h as usize, 4)?;
+    // Opaque images skip the alpha blend and premultiply passes.
+    let alpha = bgra.chunks_exact(4).any(|p| p[3] != 255);
+    Ok(Image::still(w, h, bgra, alpha))
+}
+
+pub fn webp_old(data: &[u8]) -> Result<Image> {
+    webp(data, &mut |_| {})
+}
+
 pub fn jpeg(data: &[u8]) -> Result<Image> {
     let opts = options().jpeg_set_out_colorspace(ColorSpace::BGRA);
     let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), opts);
@@ -170,7 +182,10 @@ pub fn png(data: &[u8]) -> Result<Image> {
     check_size(w as u64, h as u64)?;
     let raw = d.decode_raw().map_err(|e| e.to_string())?;
     let cs = d.colorspace().ok_or("bad png colorspace")?;
-    let (bgra, alpha) = to_bgra(raw, w * h, cs.num_components())?;
+    let (bgra, mut alpha) = to_bgra(raw, w * h, cs.num_components())?;
+    if alpha {
+        alpha = bgra.chunks_exact(4).any(|p| p[3] != 255);
+    }
     Ok(Image::still(w as u32, h as u32, bgra, alpha))
 }
 
@@ -286,6 +301,10 @@ fn webp(data: &[u8], first: &mut dyn FnMut(Image)) -> Result<Image> {
     let channels = if alpha { 4 } else { 3 };
     let pixels = w as usize * h as usize;
     if !d.is_animated() {
+        // zenwebp (SIMD) decodes stills about twice as fast as image-webp.
+        if let Ok(img) = webp_zen(data) {
+            return Ok(img);
+        }
         let mut buf = vec![0; size];
         d.read_image(&mut buf).map_err(|e| e.to_string())?;
         let (bgra, _) = to_bgra(buf, pixels, channels)?;

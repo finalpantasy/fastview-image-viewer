@@ -91,10 +91,16 @@ pub fn dark_title_bar(window: &Window) {
 }
 
 pub fn raise(window: &Window) {
-    window.set_minimized(false);
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_RESTORE};
     if let Some(h) = hwnd(window) {
         // SAFETY: our own window. The forwarding process granted foreground rights.
-        unsafe { SetForegroundWindow(h) };
+        // Raw calls: winit's minimize path re-applies every window style (slow).
+        unsafe {
+            if IsIconic(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
+            }
+            SetForegroundWindow(h);
+        }
     }
 }
 
@@ -184,4 +190,13 @@ pub fn cloak(window: &Window, on: bool) -> bool {
     let value = on as i32;
     // SAFETY: attribute value is a BOOL of the stated size.
     unsafe { DwmSetWindowAttribute(h, DWMWA_CLOAK as u32, (&value as *const i32).cast(), 4) >= 0 }
+}
+
+/// Show without winit's full style re-application, which costs ~100 ms on a loaded machine.
+pub fn show_fast(window: &Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNA};
+    let Some(h) = hwnd(window) else { return false };
+    // SAFETY: our own window handle.
+    unsafe { ShowWindow(h, SW_SHOWNA) };
+    true
 }

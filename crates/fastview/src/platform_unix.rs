@@ -121,3 +121,7 @@ pub fn no_transitions(_window: &Window) {}
 pub fn cloak(_window: &Window, _on: bool) -> bool {
     false
 }
+
+pub fn show_fast(_window: &Window) -> bool {
+    false
+}

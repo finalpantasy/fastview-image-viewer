@@ -53,10 +53,10 @@ mod win {
                 let data = std::fs::read(p)?;
                 for round in 0..6 {
                     let t = Instant::now();
-                    let a = if args[1].ends_with(".png") { fastview_core::decode::png(&data)? } else { fastview_core::decode::jpeg(&data)? };
+                    let a = if args[1].ends_with(".png") { fastview_core::decode::png(&data)? } else if args[1].ends_with(".webp") { fastview_core::decode::webp_zen(&data)? } else { fastview_core::decode::jpeg(&data)? };
                     let fast = t.elapsed().as_secs_f64() * 1000.0;
                     let t = Instant::now();
-                    let b = fastview_core::decode::os_decode(p)?;
+                    let b = if args[1].ends_with(".webp") { fastview_core::decode::webp_old(&data)? } else { fastview_core::decode::os_decode(p)? };
                     let os = t.elapsed().as_secs_f64() * 1000.0;
                     println!("round {round}: rust {fast:.1} ms ({}x{})  WIC {os:.1} ms ({}x{})", a.width, a.height, b.width, b.height);
                 }

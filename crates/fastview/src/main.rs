@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod editor;
 mod platform;
 mod view;
 
@@ -18,7 +19,7 @@ fastview --idle-minutes N      exit after N idle minutes hidden (default 30, 0 =
 fastview --version | --help
 
 Keys: arrows/wheel next and previous, Home/End, Ctrl+wheel or +/- zoom, drag pan,
-0 fit, 1 actual size, F or F11 fullscreen, Ctrl+C copy, Delete trash, Esc close, I info.";
+0 fit, 1 actual size, F or F11 fullscreen, Ctrl+C copy, Delete trash, Esc close, I info, R rotate, E markup, Ctrl+S save, Ctrl+Shift+S save copy.";
 
 fn say(text: &str, error: bool) {
     use std::io::Write;

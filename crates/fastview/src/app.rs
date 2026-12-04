@@ -1,8 +1,11 @@
 //! The window layer: winit events in, softbuffer pixels out. Shared by all three OSes.
+use crate::editor::{self, Editor, Item, Toast};
 use crate::platform;
 use crate::view::{Painter, View, Zoom};
 use fastview_core::cache::Loader;
 use fastview_core::decode::{Frame, GifPlayer, Image};
+use fastview_core::draw::{Canvas, Tool};
+use fastview_core::edit::{self, FLIP_H, FLIP_V, ROTATE_CCW, ROTATE_CW};
 use fastview_core::instance::{Message, Server};
 use fastview_core::nav::Folder;
 use std::num::NonZeroU32;
@@ -14,7 +17,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 pub enum UserEvent {
@@ -56,6 +59,12 @@ struct App {
     /// Closing hides the window and keeps the process warm for the next open.
     options: Options,
     hidden_since: Option<Instant>,
+    /// Created by the first edit of the picture on screen.
+    editor: Option<Box<Editor>>,
+    info: bool,
+    toast: Option<Toast>,
+    /// A second press before this discards unsaved markup.
+    discard_until: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -113,6 +122,10 @@ pub fn run(server: Server, path: Option<PathBuf>, start: Instant, options: Optio
         cloaked: false,
         options,
         hidden_since: None,
+        editor: None,
+        info: false,
+        toast: None,
+        discard_until: None,
     };
     if let Some(p) = path {
         app.open(p);
@@ -156,6 +169,9 @@ impl App {
         self.frame = 0;
         self.view = View::fit();
         self.dragging = false;
+        self.editor = None;
+        self.toast = None;
+        self.info = false;
         self.loader.want(Vec::new());
         self.hidden_since = Some(Instant::now());
         platform::trim_memory();
@@ -225,6 +241,7 @@ impl App {
                 if !same_path {
                     self.view = View::fit();
                     self.frame = 0;
+                    self.editor = None;
                 }
                 self.error = None;
                 self.anim = None;
@@ -236,6 +253,7 @@ impl App {
             Some(Err(e)) => {
                 self.error = Some(e);
                 self.shown = None;
+                self.editor = None;
                 self.next_frame = None;
             }
             None => {}
@@ -258,7 +276,7 @@ impl App {
         }
         if let Some(e) = &self.error {
             t += &format!("  cannot open: {e}");
-        } else if let Some((p, image)) = &self.shown {
+        } else if let (Some((p, _)), Some(image)) = (&self.shown, self.picture()) {
             if p == path {
                 let scale = self.view.scale(self.size(), (image.width, image.height));
                 t += &format!("  {}x{}  {:.0}%", image.width, image.height, scale * 100.0);
@@ -288,8 +306,35 @@ impl App {
         }
         crate::mark(self.start, "paint_begin");
         let Ok(mut buf) = gfx.surface.buffer_mut() else { return };
-        let shown = self.anim.as_deref().or(self.shown.as_ref().map(|(_, i)| &**i));
+        let turned = self.editor.as_ref().and_then(|e| e.turned.as_deref());
+        let shown = turned.or(self.anim.as_deref()).or(self.shown.as_ref().map(|(_, i)| &**i));
         self.painter.paint(&mut buf, size, shown, self.frame, self.view);
+        let img = shown.map(|i| (i.width, i.height));
+        if self.editor.is_some() || self.info || self.toast.is_some() {
+            let dpi = gfx.window.scale_factor() as f32;
+            // SAFETY: u32 to u8 view of the same memory; length scaled accordingly.
+            let px = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * 4) };
+            let mut canvas = Canvas { px, width: size.0 as usize, height: size.1 as usize };
+            if let (Some(e), Some(img)) = (&self.editor, img) {
+                let (scale, origin) = placement(self.view, size, img);
+                e.draw_shapes(&mut canvas, scale, origin);
+                if let Some(m) = &e.markup {
+                    editor::draw_toolbar(&mut canvas, m, dpi);
+                }
+            }
+            if let (true, Some(img), Some(folder)) = (self.info, img, &self.folder) {
+                let path = folder.current();
+                let name = path.and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+                let bytes = path.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+                let zoom = self.view.scale(size, img) * 100.0;
+                let size_line = format!("{}x{}  {:.1} MB  {zoom:.0}%", img.0, img.1, bytes as f64 / 1048576.0);
+                let place = format!("{} of {}", folder.index + 1, folder.files.len());
+                editor::draw_info(&mut canvas, &[name, size_line, place], dpi);
+            }
+            if let Some(t) = &self.toast {
+                editor::draw_toast(&mut canvas, &t.text, dpi);
+            }
+        }
         crate::mark(self.start, "scaled");
         if reveal {
             gfx.window.set_visible(true);
@@ -318,6 +363,9 @@ impl App {
     }
 
     fn step(&mut self, offset: isize) {
+        if !self.may_leave() {
+            return;
+        }
         if let Some(f) = &mut self.folder {
             f.step(offset);
             self.show_current();
@@ -325,17 +373,29 @@ impl App {
     }
 
     fn jump(&mut self, last: bool) {
+        if !self.may_leave() {
+            return;
+        }
         if let Some(f) = &mut self.folder {
             f.index = if last { f.files.len().saturating_sub(1) } else { 0 };
             self.show_current();
         }
     }
 
+    /// The picture on screen: turned, mid-animation, or as decoded.
+    fn picture(&self) -> Option<&Image> {
+        let turned = self.editor.as_ref().and_then(|e| e.turned.as_deref());
+        turned.or(self.anim.as_deref()).or(self.shown.as_ref().map(|(_, i)| &**i))
+    }
+
+    fn dimensions(&self) -> Option<(u32, u32)> {
+        self.picture().map(|i| (i.width, i.height))
+    }
+
     /// Multiply the zoom around the cursor (or the center for keyboard zoom).
     fn zoom_by(&mut self, factor: f64, at_cursor: bool) {
         let win = self.size();
-        let Some((_, image)) = &self.shown else { return };
-        let img = (image.width, image.height);
+        let Some(img) = self.dimensions() else { return };
         let at = if at_cursor { (self.cursor.x, self.cursor.y) } else { (win.0 as f64 / 2.0, win.1 as f64 / 2.0) };
         self.view.zoom_at(self.view.scale(win, img) * factor, at, win, img);
         self.redraw();
@@ -343,8 +403,8 @@ impl App {
 
     fn actual_size(&mut self, at: (f64, f64)) {
         let win = self.size();
-        let Some((_, image)) = &self.shown else { return };
-        self.view.zoom_at(1.0, at, win, (image.width, image.height));
+        let Some(img) = self.dimensions() else { return };
+        self.view.zoom_at(1.0, at, win, img);
         self.redraw();
     }
 
@@ -371,9 +431,14 @@ impl App {
     }
 
     fn copy(&mut self) {
-        let Some((_, image)) = self.anim.as_ref().map(|a| (0, a)).or(self.shown.as_ref().map(|(_, i)| (0, i))) else { return };
-        let frame = &image.frames[self.frame.min(image.frames.len() - 1)];
-        let ok = self.gfx.as_ref().is_some_and(|g| platform::copy_image(&g.window, image.width, image.height, &frame.bgra));
+        let Some(image) = self.picture() else { return };
+        let (w, h) = (image.width, image.height);
+        let mut bgra = std::borrow::Cow::Borrowed(&image.frames[self.frame.min(image.frames.len() - 1)].bgra);
+        if let Some(e) = self.editor.as_ref().filter(|e| !e.shapes.is_empty()) {
+            let mut canvas = Canvas { px: bgra.to_mut(), width: w as usize, height: h as usize };
+            e.shapes.iter().for_each(|s| canvas.shape(s, 1.0, (0.0, 0.0)));
+        }
+        let ok = self.gfx.as_ref().is_some_and(|g| platform::copy_image(&g.window, w, h, &bgra));
         self.note = Some(if ok { "copied" } else { "copy failed" });
         self.redraw();
     }
@@ -402,10 +467,175 @@ impl App {
         }
     }
 
+    fn say(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_millis(2500) });
+        self.redraw();
+    }
+
+    /// False (with a warning) when leaving would silently lose markup.
+    fn may_leave(&mut self) -> bool {
+        if !self.editor.as_ref().is_some_and(|e| e.dirty && !e.shapes.is_empty()) {
+            return true;
+        }
+        if self.discard_until.is_some_and(|t| Instant::now() < t) {
+            self.discard_until = None;
+            self.editor = None;
+            return true;
+        }
+        self.discard_until = Some(Instant::now() + Duration::from_secs(3));
+        self.say("Unsaved markup. Press again to discard, or Ctrl+S to save.");
+        false
+    }
+
+    /// The editor for the picture on screen, if it can be edited.
+    fn edit(&mut self) -> Option<&mut Editor> {
+        let still = self.shown.as_ref().is_some_and(|(p, i)| Some(p) == self.current() && i.complete && i.frames.len() == 1 && i.stream.is_none());
+        if !still {
+            if self.shown.is_some() {
+                self.say("Animations cannot be edited");
+            }
+            return None;
+        }
+        Some(self.editor.get_or_insert_with(|| Box::new(Editor::new())))
+    }
+
+    fn turn(&mut self, turn: u16) {
+        let Some((_, base)) = self.shown.clone() else { return };
+        let Some(e) = self.edit() else { return };
+        e.finish();
+        e.turn(&base, turn);
+        self.view = View::fit();
+        self.redraw();
+    }
+
+    fn toggle_markup(&mut self) {
+        if let Some(e) = self.edit() {
+            e.toggle_markup();
+            self.dragging = false;
+            self.redraw();
+        }
+    }
+
+    fn save(&mut self, copy: bool) {
+        let Some(path) = self.current().cloned() else { return };
+        let Some(e) = &mut self.editor else { return self.say("Nothing to save: rotate or mark up first") };
+        e.finish();
+        if e.turn == 1 && e.shapes.is_empty() {
+            return self.say("Nothing to save: rotate or mark up first");
+        }
+        let out = match edit::render(&path, e.turn, &e.shapes) {
+            Ok(o) => o,
+            Err(err) => return self.say(format!("Save failed: {err}")),
+        };
+        // A format we cannot write is never replaced; the edit goes into a copy.
+        let copy = copy || !out.same_format;
+        let saved = if copy {
+            edit::save_copy(&path, &out)
+        } else {
+            edit::save_over(&path, &out, platform::trash).map(|_| path.clone())
+        };
+        let target = match saved {
+            Ok(t) => t,
+            Err(err) => return self.say(format!("Save failed: {err}")),
+        };
+        let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if copy {
+            if let Some(e) = &mut self.editor {
+                e.dirty = false;
+            }
+            // List the new file without leaving this one.
+            let (proxy, here) = (self.proxy.clone(), path.clone());
+            std::thread::spawn(move || {
+                let folder = Folder::scan(&here);
+                let _ = proxy.send_event(UserEvent::Scanned(here, folder));
+            });
+            self.say(format!("Saved copy: {name}"));
+        } else {
+            self.editor = None;
+            self.loader.forget(&path);
+            self.shown = None;
+            self.show_current();
+            let bin = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+            self.say(format!("Saved {name}. The original is in the {bin}."));
+        }
+    }
+
+    /// The image point under a window position, kept inside the picture.
+    fn image_point(&self, at: PhysicalPosition<f64>) -> Option<(f32, f32, f32)> {
+        let img = self.dimensions()?;
+        let (scale, origin) = placement(self.view, self.size(), img);
+        let x = ((at.x as f32 - origin.0) / scale).clamp(0.0, img.0 as f32);
+        let y = ((at.y as f32 - origin.1) / scale).clamp(0.0, img.1 as f32);
+        Some((x, y, scale))
+    }
+
+    /// Left button in markup mode: the toolbar first, then the picture.
+    fn markup_press(&mut self) {
+        let dpi = self.gfx.as_ref().map_or(1.0, |g| g.window.scale_factor() as f32);
+        let (cx, cy) = (self.cursor.x as i32, self.cursor.y as i32);
+        let hit = editor::toolbar(dpi).into_iter().rev().find(|&(x, y, w, h, _)| cx >= x && cx < x + w && cy >= y && cy < y + h);
+        let point = self.image_point(self.cursor);
+        let Some(e) = &mut self.editor else { return };
+        match (hit, point) {
+            (Some((.., item)), _) => e.pick(item),
+            (None, Some((x, y, scale))) => e.begin((x, y), scale, dpi),
+            _ => {}
+        }
+        self.redraw();
+    }
+
+    /// Keys that belong to markup mode. True when handled.
+    fn markup_key(&mut self, key: &Key, command: bool) -> bool {
+        let Some(e) = self.editor.as_mut().filter(|e| e.markup.is_some()) else { return false };
+        if !command {
+            if let Some(text) = e.typing() {
+                match key.as_ref() {
+                    Key::Character(c) => text.text.push_str(c),
+                    Key::Named(NamedKey::Space) => text.text.push(' '),
+                    Key::Named(NamedKey::Backspace) => {
+                        text.text.pop();
+                    }
+                    Key::Named(NamedKey::Enter) => e.finish(),
+                    Key::Named(NamedKey::Escape) => {
+                        if let Some(m) = &mut e.markup {
+                            m.current = None;
+                        }
+                    }
+                    _ => {}
+                }
+                self.redraw();
+                return true;
+            }
+        }
+        let width = e.markup.as_ref().map_or(1, |m| m.width);
+        match key.as_ref() {
+            Key::Named(NamedKey::Escape) => e.toggle_markup(),
+            Key::Character("p") if !command => e.pick(Item::Tool(Tool::Pen)),
+            Key::Character("m") if !command => e.pick(Item::Tool(Tool::Marker)),
+            Key::Character("a") if !command => e.pick(Item::Tool(Tool::Arrow)),
+            Key::Character("b") if !command => e.pick(Item::Tool(Tool::Box)),
+            Key::Character("t") if !command => e.pick(Item::Tool(Tool::Text)),
+            Key::Character(c @ ("1" | "2" | "3" | "4" | "5" | "6")) if !command => e.pick(Item::Color(c.as_bytes()[0] as usize - b'1' as usize)),
+            Key::Character("[") if !command => e.pick(Item::Width(width.saturating_sub(1))),
+            Key::Character("]") if !command => e.pick(Item::Width(width + 1)),
+            _ => return false,
+        }
+        self.redraw();
+        true
+    }
+
     fn key(&mut self, el: &ActiveEventLoop, key: Key) {
         let command = self.mods.control_key() || self.mods.super_key();
+        let shift = self.mods.shift_key();
+        if self.markup_key(&key, command) {
+            return;
+        }
         match key.as_ref() {
-            Key::Named(NamedKey::Escape) => self.close(el),
+            Key::Named(NamedKey::Escape) => {
+                if self.may_leave() {
+                    self.close(el)
+                }
+            }
             Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown | NamedKey::PageDown | NamedKey::Space) => self.step(1),
             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp | NamedKey::PageUp | NamedKey::Backspace) => {
                 // Cmd+Backspace is "move to Trash" on macOS.
@@ -420,9 +650,44 @@ impl App {
             Key::Named(NamedKey::Delete) => self.delete(),
             Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
             Key::Character("c" | "C") if command => self.copy(),
-            Key::Character("q" | "Q") if command => el.exit(),
-            Key::Character("w" | "W") if command => self.close(el),
-            Key::Character("q") => self.close(el),
+            Key::Character("q" | "Q") if command => {
+                if self.may_leave() {
+                    el.exit()
+                }
+            }
+            Key::Character("w" | "W") if command => {
+                if self.may_leave() {
+                    self.close(el)
+                }
+            }
+            Key::Character("q") => {
+                if self.may_leave() {
+                    self.close(el)
+                }
+            }
+            Key::Character("s" | "S") if command => self.save(shift),
+            Key::Character("z" | "Z") if command => {
+                if let Some(e) = &mut self.editor {
+                    if shift { e.redo() } else { e.undo() }
+                    self.redraw();
+                }
+            }
+            Key::Character("y" | "Y") if command => {
+                if let Some(e) = &mut self.editor {
+                    e.redo();
+                    self.redraw();
+                }
+            }
+            Key::Character("]") if command => self.turn(ROTATE_CW),
+            Key::Character("[") if command => self.turn(ROTATE_CCW),
+            Key::Character("r" | "R") if !command => self.turn(if shift { ROTATE_CCW } else { ROTATE_CW }),
+            Key::Character("h" | "H") if !command => self.turn(FLIP_H),
+            Key::Character("v" | "V") if !command => self.turn(FLIP_V),
+            Key::Character("e" | "E") if !command => self.toggle_markup(),
+            Key::Character("i" | "I") if !command => {
+                self.info = !self.info;
+                self.redraw();
+            }
             Key::Character("f" | "F") => self.toggle_fullscreen(),
             Key::Character("+" | "=") => self.zoom_by(1.25, false),
             Key::Character("-") => self.zoom_by(0.8, false),
@@ -551,8 +816,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             return;
         }
+        if self.toast.as_ref().is_some_and(|t| Instant::now() >= t.until) {
+            self.toast = None;
+            self.redraw();
+        }
         let Some((_, image)) = &self.shown else { return };
-        if self.next_frame.is_none() {
+        if !self.next_frame.is_some_and(|t| Instant::now() >= t) {
             return;
         }
         if let Some(player) = &mut self.player {
@@ -603,7 +872,9 @@ impl ApplicationHandler<UserEvent> for App {
             });
             return;
         }
-        el.set_control_flow(match self.next_frame.filter(|_| !hidden) {
+        let frame = self.next_frame.filter(|_| !hidden);
+        let toast = self.toast.as_ref().map(|t| t.until);
+        el.set_control_flow(match [frame, toast].into_iter().flatten().min() {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
         });
@@ -611,12 +882,24 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => self.close(el),
+            WindowEvent::CloseRequested => {
+                if self.may_leave() {
+                    self.close(el)
+                }
+            }
             WindowEvent::RedrawRequested => self.paint(false),
             WindowEvent::Resized(_) => self.redraw(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key(el, event.logical_key)
+                let typing = self.editor.as_mut().is_some_and(|e| e.typing().is_some());
+                let key = match latin(&event.physical_key) {
+                    // Shortcuts follow the key position on layouts without Latin letters.
+                    Some(c) if !typing && !matches!(&event.logical_key, Key::Named(_)) && !event.logical_key.to_text().is_some_and(str::is_ascii) => {
+                        Key::Character(c.into())
+                    }
+                    _ => event.logical_key,
+                };
+                self.key(el, key)
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
@@ -639,8 +922,14 @@ impl ApplicationHandler<UserEvent> for App {
                 let delta = (position.x - self.cursor.x, position.y - self.cursor.y);
                 self.cursor = position;
                 let win = self.size();
-                if let (true, Some((_, image))) = (self.dragging, &self.shown) {
-                    let img = (image.width, image.height);
+                if self.editor.as_ref().is_some_and(|e| e.markup.is_some()) {
+                    if let (true, Some((x, y, _))) = (self.dragging, self.image_point(position)) {
+                        if let Some(e) = &mut self.editor {
+                            e.drag((x, y));
+                            self.redraw();
+                        }
+                    }
+                } else if let (true, Some(img)) = (self.dragging, self.dimensions()) {
                     if self.view.zoom != Zoom::Fit {
                         let s = self.view.scale(win, img);
                         let c = self.view.clamped_center(win, img);
@@ -652,7 +941,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.dragging = state == ElementState::Pressed;
-                if self.dragging {
+                if self.editor.as_ref().is_some_and(|e| e.markup.is_some()) {
+                    if self.dragging {
+                        self.markup_press();
+                    } else if let Some(e) = &mut self.editor {
+                        e.release();
+                        self.redraw();
+                    }
+                } else if self.dragging {
                     let now = Instant::now();
                     if self.last_click.is_some_and(|t| now - t < Duration::from_millis(400)) {
                         self.last_click = None;
@@ -669,4 +965,48 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
     }
+}
+
+/// Screen pixels per image pixel, and where the image's top left corner lands.
+fn placement(view: View, win: (u32, u32), img: (u32, u32)) -> (f32, (f32, f32)) {
+    let s = view.scale(win, img);
+    let c = view.clamped_center(win, img);
+    (s as f32, ((win.0 as f64 / 2.0 - c.0 * s) as f32, (win.1 as f64 / 2.0 - c.1 * s) as f32))
+}
+
+/// The US-layout character of the keys fastview binds.
+fn latin(key: &PhysicalKey) -> Option<&'static str> {
+    let PhysicalKey::Code(code) = key else { return None };
+    use KeyCode::*;
+    Some(match code {
+        KeyA => "a",
+        KeyB => "b",
+        KeyC => "c",
+        KeyE => "e",
+        KeyF => "f",
+        KeyH => "h",
+        KeyI => "i",
+        KeyM => "m",
+        KeyP => "p",
+        KeyQ => "q",
+        KeyR => "r",
+        KeyS => "s",
+        KeyT => "t",
+        KeyV => "v",
+        KeyW => "w",
+        KeyY => "y",
+        KeyZ => "z",
+        BracketLeft => "[",
+        BracketRight => "]",
+        Digit0 => "0",
+        Digit1 => "1",
+        Digit2 => "2",
+        Digit3 => "3",
+        Digit4 => "4",
+        Digit5 => "5",
+        Digit6 => "6",
+        Equal => "=",
+        Minus => "-",
+        _ => return None,
+    })
 }

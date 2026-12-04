@@ -313,7 +313,13 @@ mod win {
             Some(w) => {
                 std::thread::sleep(Duration::from_millis(1500));
                 let h = w.to_string();
-                let pressed = if keys.is_empty() { Ok(()) } else { ctl::key(&h, keys) };
+                let pressed = keys.iter().try_for_each(|k| if let Some(ms) = k.strip_prefix("wait:") {
+                    std::thread::sleep(Duration::from_millis(ms.parse()?));
+                    Ok(())
+                } else { match k.strip_prefix("drag:").and_then(|d| d.split_once(',')) {
+                    Some((x, y)) => ctl::drag(&h, x.parse()?, y.parse()?),
+                    None => ctl::key(&h, std::slice::from_ref(k)),
+                } });
                 std::thread::sleep(Duration::from_millis(500));
                 pressed.and_then(|_| ctl::shot(&h, out))
             }
@@ -478,6 +484,7 @@ mod win {
                 "end" => VK_END.0,
                 "delete" => VK_DELETE.0,
                 "esc" => VK_ESCAPE.0,
+                "enter" => VK_RETURN.0,
                 "f11" => VK_F11.0,
                 "+" | "=" => 0xBB,
                 "-" => 0xBD,
@@ -486,7 +493,8 @@ mod win {
                 s if s.len() == 1 => s.to_ascii_uppercase().as_bytes()[0] as u16,
                 _ => return Err(format!("unknown key {k}").into()),
             };
-            with_modifiers(h, ctrl, shift, || post_key(h, vk));
+            let typed = (!ctrl && k.chars().count() == 1).then(|| k.chars().next()).flatten();
+            with_modifiers(h, ctrl, shift, || post_key(h, vk, typed));
         }
         Ok(())
     }
@@ -513,13 +521,17 @@ mod win {
         }
     }
 
-    fn post_key(h: HWND, vk: u16) {
+    fn post_key(h: HWND, vk: u16, typed: Option<char>) {
         // SAFETY: posting input messages to a window of another process.
         unsafe {
             let scan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as isize;
             let extended = matches!(vk, 0x21..=0x28 | 0x2E) as isize;
             let lp = 1 | scan << 16 | extended << 24;
             let _ = PostMessageW(Some(h), WM_KEYDOWN, WPARAM(vk as usize), LPARAM(lp));
+            // No character message is generated on a hidden desktop, so send it too.
+            if let Some(c) = typed {
+                let _ = PostMessageW(Some(h), WM_CHAR, WPARAM(c as usize), LPARAM(lp));
+            }
             let _ = PostMessageW(Some(h), WM_KEYUP, WPARAM(vk as usize), LPARAM(lp | 3 << 30));
         }
     }

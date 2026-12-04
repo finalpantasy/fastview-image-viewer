@@ -39,7 +39,7 @@ impl Image {
     pub fn bytes(&self) -> usize {
         self.frames.iter().map(|f| f.bgra.len()).sum()
     }
-    fn still(width: u32, height: u32, bgra: Vec<u8>, has_alpha: bool) -> Self {
+    pub(crate) fn still(width: u32, height: u32, bgra: Vec<u8>, has_alpha: bool) -> Self {
         Image { width, height, frames: vec![Frame { bgra, delay_ms: 0 }], has_alpha, complete: true, stream: None }
     }
 }
@@ -124,15 +124,72 @@ pub fn decode_file(path: &Path, first: &mut dyn FnMut(Image)) -> Result<Image> {
     let data = fs::read(path).map_err(|e| e.to_string())?;
     let format = sniff(&data[..data.len().min(32)], path);
     let primary = match format {
-        Format::Jpeg => jpeg(&data),
-        Format::Png => png(&data),
+        Format::Jpeg => jpeg_icc(&data).map(managed),
+        Format::Png => png_icc(&data).map(managed),
         Format::Gif => gif_anim(Arc::new(data)),
         Format::Webp => webp(&data, first),
         Format::Bmp => bmp(&data),
+        // WIC leaves TIFF orientation to the caller, and a TIFF file is itself the tag block.
+        Format::Os("tiff" | "tif") => return os_decode(path).map(|i| oriented(i, exif_orientation(&data))),
         Format::Os(kind) => return os_decode_with_preview(path, &data, kind, first),
     };
     // Anything the fast path rejects gets a second chance with the OS codec.
     primary.or_else(|e| os_decode(path).map_err(|_| e))
+}
+
+fn managed((mut image, icc): (Image, Option<Vec<u8>>)) -> Image {
+    if let Some(icc) = icc {
+        image.frames.iter_mut().for_each(|f| crate::color::to_srgb(&mut f.bgra, &icc));
+    }
+    image
+}
+
+fn oriented(image: Image, o: u16) -> Image {
+    if o <= 1 {
+        return image;
+    }
+    crate::edit::transformed(&image, o)
+}
+
+/// One still picture in the file's own color space (for saving), and whether the file is
+/// animated (which we refuse to rewrite).
+pub(crate) fn still_unmanaged(path: &Path, data: &[u8]) -> Result<(Image, bool)> {
+    Ok(match sniff(&data[..data.len().min(32)], path) {
+        Format::Jpeg => (jpeg_icc(data)?.0, false),
+        Format::Png => (png_icc(data)?.0, png_reader(data)?.info().animation_control.is_some()),
+        Format::Webp => {
+            if image_webp::WebPDecoder::new(Cursor::new(data)).is_ok_and(|d| d.is_animated()) {
+                return Err("saving animations is not supported".into());
+            }
+            (webp_still(data)?.0, false)
+        }
+        Format::Gif => {
+            let i = gif_anim(Arc::new(data.to_vec()))?;
+            let animated = i.stream.is_some();
+            (i, animated)
+        }
+        _ => (decode_file(path, &mut |_| {})?, false),
+    })
+}
+
+fn webp_still(data: &[u8]) -> Tagged {
+    let mut d = image_webp::WebPDecoder::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+    let (w, h) = d.dimensions();
+    check_size(w as u64, h as u64)?;
+    let icc = d.icc_profile().ok().flatten();
+    let orientation = d.exif_metadata().ok().flatten().map_or(1, |e| exif_orientation(&e));
+    let alpha = d.has_alpha();
+    // zenwebp (SIMD) decodes stills about twice as fast as image-webp.
+    let image = match webp_zen(data) {
+        Ok(i) => i,
+        Err(_) => {
+            let mut buf = vec![0; d.output_buffer_size().ok_or("webp too large")?];
+            d.read_image(&mut buf).map_err(|e| e.to_string())?;
+            let (bgra, _) = to_bgra(buf, w as usize * h as usize, if alpha { 4 } else { 3 })?;
+            Image::still(w, h, bgra, alpha)
+        }
+    };
+    Ok((oriented(image, orientation), icc))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -163,6 +220,13 @@ pub fn webp_old(data: &[u8]) -> Result<Image> {
 }
 
 pub fn jpeg(data: &[u8]) -> Result<Image> {
+    jpeg_icc(data).map(|d| d.0)
+}
+
+/// A decoded image with the color profile its pixels are still in.
+type Tagged = Result<(Image, Option<Vec<u8>>)>;
+
+fn jpeg_icc(data: &[u8]) -> Tagged {
     let opts = options().jpeg_set_out_colorspace(ColorSpace::BGRA);
     let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), opts);
     d.decode_headers().map_err(|e| e.to_string())?;
@@ -170,27 +234,43 @@ pub fn jpeg(data: &[u8]) -> Result<Image> {
     let (w, h) = (info.width as u32, info.height as u32);
     check_size(w as u64, h as u64)?;
     let orientation = d.exif().map_or(1, |e| exif_orientation(e));
+    let icc = d.icc_profile();
     let px = d.decode().map_err(|e| e.to_string())?;
     if px.len() != w as usize * h as usize * 4 {
         return Err("unexpected jpeg output".into());
     }
     let (w, h, px) = orient(w, h, px, orientation);
-    Ok(Image::still(w, h, px, false))
+    Ok((Image::still(w, h, px, false), icc))
 }
 
 pub fn png(data: &[u8]) -> Result<Image> {
-    let opts = options().png_set_strip_to_8bit(true);
-    let mut d = zune_png::PngDecoder::new_with_options(ZCursor::new(data), opts);
-    d.decode_headers().map_err(|e| e.to_string())?;
-    let (w, h) = d.dimensions().ok_or("bad png header")?;
+    png_icc(data).map(|d| d.0)
+}
+
+fn png_reader(data: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>> {
+    let mut d = png::Decoder::new_with_limits(Cursor::new(data), png::Limits { bytes: 1 << 31 });
+    d.set_transformations(png::Transformations::normalize_to_color8());
+    d.set_ignore_text_chunk(true);
+    d.read_info().map_err(|e| e.to_string())
+}
+
+fn png_icc(data: &[u8]) -> Tagged {
+    let mut r = png_reader(data)?;
+    let (w, h) = (r.info().width, r.info().height);
     check_size(w as u64, h as u64)?;
-    let raw = d.decode_raw().map_err(|e| e.to_string())?;
-    let cs = d.colorspace().ok_or("bad png colorspace")?;
-    let (bgra, mut alpha) = to_bgra(raw, w * h, cs.num_components())?;
+    let mut raw = vec![0; r.output_buffer_size().ok_or("png too large")?];
+    r.next_frame(&mut raw).map_err(|e| e.to_string())?;
+    let channels = r.output_color_type().0.samples();
+    let (bgra, mut alpha) = to_bgra(raw, w as usize * h as usize, channels)?;
     if alpha {
         alpha = bgra.chunks_exact(4).any(|p| p[3] != 255);
     }
-    Ok(Image::still(w as u32, h as u32, bgra, alpha))
+    let info = r.info();
+    let orientation = info.exif_metadata.as_deref().map_or(1, exif_orientation);
+    // An sRGB chunk overrides any profile.
+    let icc = info.icc_profile.as_deref().filter(|_| info.srgb.is_none()).map(<[u8]>::to_vec);
+    let (w, h, bgra) = orient(w, h, bgra, orientation);
+    Ok((Image::still(w, h, bgra, alpha), icc))
 }
 
 fn bmp(data: &[u8]) -> Result<Image> {
@@ -339,14 +419,7 @@ fn webp(data: &[u8], first: &mut dyn FnMut(Image)) -> Result<Image> {
     let channels = if alpha { 4 } else { 3 };
     let pixels = w as usize * h as usize;
     if !d.is_animated() {
-        // zenwebp (SIMD) decodes stills about twice as fast as image-webp.
-        if let Ok(img) = webp_zen(data) {
-            return Ok(img);
-        }
-        let mut buf = vec![0; size];
-        d.read_image(&mut buf).map_err(|e| e.to_string())?;
-        let (bgra, _) = to_bgra(buf, pixels, channels)?;
-        return Ok(Image::still(w, h, bgra, alpha));
+        return webp_still(data).map(managed);
     }
     let count = d.num_frames();
     let mut frames = Vec::new();
@@ -372,7 +445,7 @@ fn webp(data: &[u8], first: &mut dyn FnMut(Image)) -> Result<Image> {
 }
 
 /// EXIF orientation tag (1..=8) from a TIFF block, with or without the "Exif\0\0" prefix.
-fn exif_orientation(e: &[u8]) -> u16 {
+pub(crate) fn exif_orientation(e: &[u8]) -> u16 {
     let t = e.strip_prefix(b"Exif\0\0").unwrap_or(e);
     let le = t.starts_with(b"II");
     let u16_at = |o: usize| {
@@ -395,7 +468,7 @@ fn exif_orientation(e: &[u8]) -> u16 {
     find().filter(|v| (1..=8).contains(v)).unwrap_or(1)
 }
 
-fn orient(w: u32, h: u32, px: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
+pub(crate) fn orient(w: u32, h: u32, px: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
     if o <= 1 {
         return (w, h, px);
     }
@@ -445,10 +518,14 @@ pub fn info(path: &Path) -> Result<Info> {
                 })
             })
         }
-        Format::Png => {
-            let mut d = zune_png::PngDecoder::new_with_options(ZCursor::new(&data[..]), options());
-            d.decode_headers().ok().and_then(|_| d.dimensions()).map(|(w, h)| (w as u32, h as u32))
-        }
+        Format::Png => png_reader(&data).ok().map(|r| {
+            let i = r.info();
+            if i.exif_metadata.as_deref().map_or(1, exif_orientation) >= 5 {
+                (i.height, i.width)
+            } else {
+                (i.width, i.height)
+            }
+        }),
         Format::Gif => (data.len() >= 10).then(|| {
             let n = |o: usize| u16::from_le_bytes([data[o], data[o + 1]]) as u32;
             (n(6), n(8))

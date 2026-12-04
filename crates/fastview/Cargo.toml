@@ -1,0 +1,26 @@
+[package]
+name = "fastview"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+fast_image_resize = "6.2.0"
+fastview-core = { path = "../core" }
+softbuffer = "0.4"
+winit = "0.30"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_Security", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_Ime"] }
+
+[target."cfg(not(windows))".dependencies]
+arboard = "3.7.0"
+trash = "5.4.0"
+
+[target.'cfg(target_os="macos")'.dependencies]
+objc2 = "0.5"
+objc2-app-kit = { version = "0.2", features = ["NSApplication", "NSResponder"] }
+objc2-foundation = { version = "0.2", features = ["NSArray", "NSURL", "NSString", "NSThread"] }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"

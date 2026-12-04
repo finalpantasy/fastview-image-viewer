@@ -1,0 +1,447 @@
+//! All decoders produce BGRA8 (softbuffer's native 0xXXRRGGBB on little endian).
+use std::fs;
+use std::io::Cursor;
+use std::path::Path;
+use zune_core::bytestream::ZCursor;
+use zune_core::colorspace::ColorSpace;
+use zune_core::options::DecoderOptions;
+
+#[cfg(target_os = "macos")]
+use crate::os_macos as os;
+#[cfg(windows)]
+use crate::os_windows as os;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+/// Largest image we will allocate (pixels). Guards against decompression bombs.
+const MAX_PIXELS: u64 = 300_000_000;
+/// Animation memory cap; later frames are dropped past it.
+const MAX_ANIM_BYTES: usize = 768 << 20;
+
+pub struct Frame {
+    pub bgra: Vec<u8>,
+    pub delay_ms: u32,
+}
+
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub frames: Vec<Frame>,
+    pub has_alpha: bool,
+    /// False while only the first frame of an animation has been decoded.
+    pub complete: bool,
+}
+
+impl Image {
+    pub fn bytes(&self) -> usize {
+        self.frames.iter().map(|f| f.bgra.len()).sum()
+    }
+    fn still(width: u32, height: u32, bgra: Vec<u8>, has_alpha: bool) -> Self {
+        Image { width, height, frames: vec![Frame { bgra, delay_ms: 0 }], has_alpha, complete: true }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    Jpeg,
+    Png,
+    Gif,
+    Webp,
+    Bmp,
+    /// Long tail handled by the OS (HEIC, AVIF, JXL, TIFF, ICO, RAW).
+    Os(&'static str),
+}
+
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Jpeg => "jpeg",
+            Format::Png => "png",
+            Format::Gif => "gif",
+            Format::Webp => "webp",
+            Format::Bmp => "bmp",
+            Format::Os(n) => n,
+        }
+    }
+}
+
+const OS_EXTS: &[&str] = &[
+    "heic", "heif", "avif", "jxl", "tif", "tiff", "ico", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2",
+];
+
+/// Extensions shown when browsing a folder.
+pub fn is_supported_path(p: &Path) -> bool {
+    let Some(ext) = p.extension().and_then(|e| e.to_str()) else { return false };
+    let ext = ext.to_ascii_lowercase();
+    matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "apng" | "gif" | "webp" | "bmp" | "dib")
+        || (cfg!(any(windows, target_os = "macos")) && OS_EXTS.contains(&ext.as_str()))
+}
+
+/// Content sniffing first (agents often write wrong extensions), then extension.
+pub fn sniff(head: &[u8], path: &Path) -> Format {
+    if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Format::Jpeg;
+    }
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Format::Png;
+    }
+    if head.starts_with(b"GIF8") {
+        return Format::Gif;
+    }
+    if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return Format::Webp;
+    }
+    if head.starts_with(b"BM") {
+        return Format::Bmp;
+    }
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        return match &head[8..12] {
+            b"avif" | b"avis" => Format::Os("avif"),
+            b"crx " => Format::Os("cr3"),
+            _ => Format::Os("heic"),
+        };
+    }
+    if head.starts_with(&[0xFF, 0x0A]) || head.starts_with(b"\0\0\0\x0cJXL ") {
+        return Format::Os("jxl");
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    Format::Os(OS_EXTS.iter().find(|e| **e == ext).copied().unwrap_or("unknown"))
+}
+
+fn check_size(w: u64, h: u64) -> Result<()> {
+    if w == 0 || h == 0 || w.saturating_mul(h) > MAX_PIXELS {
+        return Err(format!("unsupported image size {w}x{h}"));
+    }
+    Ok(())
+}
+
+/// Decode a file. For animations, `first` receives the first frame as soon as it is ready.
+pub fn decode_file(path: &Path, first: &mut dyn FnMut(Image)) -> Result<Image> {
+    let data = fs::read(path).map_err(|e| e.to_string())?;
+    let format = sniff(&data[..data.len().min(32)], path);
+    let primary = match format {
+        Format::Jpeg => jpeg(&data),
+        Format::Png => png(&data),
+        Format::Gif => gif_anim(&data, first),
+        Format::Webp => webp(&data, first),
+        Format::Bmp => bmp(&data),
+        Format::Os(_) => return os_decode(path),
+    };
+    // Anything the fast path rejects gets a second chance with the OS codec.
+    primary.or_else(|e| os_decode(path).map_err(|_| e))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn os_decode(path: &Path) -> Result<Image> {
+    let (w, h, bgra, alpha) = os::decode(path)?;
+    Ok(Image::still(w, h, bgra, alpha))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn os_decode(_path: &Path) -> Result<Image> {
+    Err("unsupported format".into())
+}
+
+fn options() -> DecoderOptions {
+    DecoderOptions::default().set_max_width(65535).set_max_height(65535)
+}
+
+pub fn jpeg(data: &[u8]) -> Result<Image> {
+    let opts = options().jpeg_set_out_colorspace(ColorSpace::BGRA);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), opts);
+    d.decode_headers().map_err(|e| e.to_string())?;
+    let info = d.info().ok_or("bad jpeg header")?;
+    let (w, h) = (info.width as u32, info.height as u32);
+    check_size(w as u64, h as u64)?;
+    let orientation = d.exif().map_or(1, |e| exif_orientation(e));
+    let px = d.decode().map_err(|e| e.to_string())?;
+    if px.len() != w as usize * h as usize * 4 {
+        return Err("unexpected jpeg output".into());
+    }
+    let (w, h, px) = orient(w, h, px, orientation);
+    Ok(Image::still(w, h, px, false))
+}
+
+pub fn png(data: &[u8]) -> Result<Image> {
+    let opts = options().png_set_strip_to_8bit(true);
+    let mut d = zune_png::PngDecoder::new_with_options(ZCursor::new(data), opts);
+    d.decode_headers().map_err(|e| e.to_string())?;
+    let (w, h) = d.dimensions().ok_or("bad png header")?;
+    check_size(w as u64, h as u64)?;
+    let raw = d.decode_raw().map_err(|e| e.to_string())?;
+    let cs = d.colorspace().ok_or("bad png colorspace")?;
+    let (bgra, alpha) = to_bgra(raw, w * h, cs.num_components())?;
+    Ok(Image::still(w as u32, h as u32, bgra, alpha))
+}
+
+fn bmp(data: &[u8]) -> Result<Image> {
+    let mut d = zune_bmp::BmpDecoder::new_with_options(ZCursor::new(data), options());
+    d.decode_headers().map_err(|e| format!("{e:?}"))?;
+    let (w, h) = d.dimensions().ok_or("bad bmp header")?;
+    check_size(w as u64, h as u64)?;
+    let raw = d.decode().map_err(|e| format!("{e:?}"))?;
+    let n = raw.len() / (w * h);
+    let (bgra, alpha) = to_bgra(raw, w * h, n)?;
+    Ok(Image::still(w as u32, h as u32, bgra, alpha))
+}
+
+/// Gray, gray+alpha, RGB or RGBA (8 bit) to BGRA. Returns whether alpha is present.
+fn to_bgra(mut raw: Vec<u8>, pixels: usize, channels: usize) -> Result<(Vec<u8>, bool)> {
+    if !(1..=4).contains(&channels) || raw.len() < pixels * channels {
+        return Err("unexpected pixel data".into());
+    }
+    if channels == 4 {
+        raw.truncate(pixels * 4);
+        for p in raw.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+        return Ok((raw, true));
+    }
+    let mut out = vec![255u8; pixels * 4];
+    let pairs = out.chunks_exact_mut(4).zip(raw.chunks_exact(channels));
+    match channels {
+        1 => pairs.for_each(|(o, i)| o[..3].fill(i[0])),
+        2 => pairs.for_each(|(o, i)| {
+            o[..3].fill(i[0]);
+            o[3] = i[1];
+        }),
+        _ => pairs.for_each(|(o, i)| {
+            o[0] = i[2];
+            o[1] = i[1];
+            o[2] = i[0];
+        }),
+    }
+    Ok((out, channels == 2))
+}
+
+fn gif_anim(data: &[u8], first: &mut dyn FnMut(Image)) -> Result<Image> {
+    let mut opts = gif::DecodeOptions::new();
+    opts.set_color_output(gif::ColorOutput::RGBA);
+    let mut d = opts.read_info(Cursor::new(data)).map_err(|e| e.to_string())?;
+    let (w, h) = (d.width() as usize, d.height() as usize);
+    check_size(w as u64, h as u64)?;
+    let mut canvas = vec![0u8; w * h * 4];
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut total = 0;
+    loop {
+        let f = match d.read_next_frame() {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(_) if !frames.is_empty() => break,
+            Err(e) => return Err(e.to_string()),
+        };
+        let (fx, fy, fw, fh) = (f.left as usize, f.top as usize, f.width as usize, f.height as usize);
+        let previous = (f.dispose == gif::DisposalMethod::Previous).then(|| canvas.clone());
+        for y in 0..fh.min(h.saturating_sub(fy)) {
+            for x in 0..fw.min(w.saturating_sub(fx)) {
+                let s = &f.buffer[(y * fw + x) * 4..][..4];
+                if s[3] != 0 {
+                    canvas[((fy + y) * w + fx + x) * 4..][..4].copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+                }
+            }
+        }
+        // Browsers treat very short delays as 100 ms.
+        let delay_ms = if f.delay < 2 { 100 } else { f.delay as u32 * 10 };
+        let dispose = f.dispose;
+        total += canvas.len();
+        frames.push(Frame { bgra: canvas.clone(), delay_ms });
+        match dispose {
+            gif::DisposalMethod::Background => {
+                for y in fy.min(h)..(fy + fh).min(h) {
+                    canvas[(y * w + fx.min(w)) * 4..(y * w + (fx + fw).min(w)) * 4].fill(0);
+                }
+            }
+            gif::DisposalMethod::Previous => canvas = previous.unwrap_or(canvas),
+            _ => {}
+        }
+        if frames.len() == 1 {
+            first(partial(w as u32, h as u32, &frames[0], true));
+        }
+        if total > MAX_ANIM_BYTES {
+            break;
+        }
+    }
+    if frames.is_empty() {
+        return Err("gif has no frames".into());
+    }
+    Ok(Image { width: w as u32, height: h as u32, frames, has_alpha: true, complete: true })
+}
+
+fn partial(width: u32, height: u32, frame: &Frame, has_alpha: bool) -> Image {
+    Image {
+        width,
+        height,
+        frames: vec![Frame { bgra: frame.bgra.clone(), delay_ms: frame.delay_ms }],
+        has_alpha,
+        complete: false,
+    }
+}
+
+fn webp(data: &[u8], first: &mut dyn FnMut(Image)) -> Result<Image> {
+    let mut d = image_webp::WebPDecoder::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+    let (w, h) = d.dimensions();
+    check_size(w as u64, h as u64)?;
+    let alpha = d.has_alpha();
+    let size = d.output_buffer_size().ok_or("webp too large")?;
+    let channels = if alpha { 4 } else { 3 };
+    let pixels = w as usize * h as usize;
+    if !d.is_animated() {
+        let mut buf = vec![0; size];
+        d.read_image(&mut buf).map_err(|e| e.to_string())?;
+        let (bgra, _) = to_bgra(buf, pixels, channels)?;
+        return Ok(Image::still(w, h, bgra, alpha));
+    }
+    let count = d.num_frames();
+    let mut frames = Vec::new();
+    let mut total = 0;
+    for i in 0..count {
+        let mut buf = vec![0; size];
+        let delay = match d.read_frame(&mut buf) {
+            Ok(ms) => ms,
+            Err(_) if !frames.is_empty() => break,
+            Err(e) => return Err(e.to_string()),
+        };
+        let (bgra, _) = to_bgra(buf, pixels, channels)?;
+        total += bgra.len();
+        frames.push(Frame { bgra, delay_ms: if delay < 20 { 100 } else { delay } });
+        if i == 0 && count > 1 {
+            first(partial(w, h, &frames[0], alpha));
+        }
+        if total > MAX_ANIM_BYTES {
+            break;
+        }
+    }
+    Ok(Image { width: w, height: h, frames, has_alpha: alpha, complete: true })
+}
+
+/// EXIF orientation tag (1..=8) from a TIFF block, with or without the "Exif\0\0" prefix.
+fn exif_orientation(e: &[u8]) -> u16 {
+    let t = e.strip_prefix(b"Exif\0\0").unwrap_or(e);
+    let le = t.starts_with(b"II");
+    let u16_at = |o: usize| {
+        t.get(o..o.checked_add(2)?).map(|b| {
+            let b = [b[0], b[1]];
+            if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+        })
+    };
+    let find = || -> Option<u16> {
+        let (hi, lo) = if le { (6, 4) } else { (4, 6) };
+        let ifd = ((u16_at(hi)? as usize) << 16) | u16_at(lo)? as usize;
+        for i in 0..u16_at(ifd)? as usize {
+            let entry = ifd + 2 + i * 12;
+            if u16_at(entry)? == 0x0112 {
+                return u16_at(entry + 8);
+            }
+        }
+        None
+    };
+    find().filter(|v| (1..=8).contains(v)).unwrap_or(1)
+}
+
+fn orient(w: u32, h: u32, px: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
+    if o <= 1 {
+        return (w, h, px);
+    }
+    let (sw, sh) = (w as usize, h as usize);
+    let (dw, dh) = if o >= 5 { (sh, sw) } else { (sw, sh) };
+    let mut out = vec![0u8; px.len()];
+    for y in 0..dh {
+        for x in 0..dw {
+            let (sx, sy) = match o {
+                2 => (sw - 1 - x, y),
+                3 => (sw - 1 - x, sh - 1 - y),
+                4 => (x, sh - 1 - y),
+                5 => (y, x),
+                6 => (y, sh - 1 - x),
+                7 => (sw - 1 - y, sh - 1 - x),
+                _ => (sw - 1 - y, x),
+            };
+            out[(y * dw + x) * 4..][..4].copy_from_slice(&px[(sy * sw + sx) * 4..][..4]);
+        }
+    }
+    (dw as u32, dh as u32, out)
+}
+
+pub struct Info {
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    pub bytes: u64,
+}
+
+/// Header-only probe: no pixel decode.
+pub fn info(path: &Path) -> Result<Info> {
+    let data = fs::read(path).map_err(|e| e.to_string())?;
+    let format = sniff(&data[..data.len().min(32)], path);
+    let dims: Option<(u32, u32)> = match format {
+        Format::Jpeg => {
+            let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&data[..]), options());
+            d.decode_headers().ok().and_then(|_| {
+                let rotated = d.exif().is_some_and(|e| exif_orientation(e) >= 5);
+                d.info().map(|i| {
+                    let (w, h) = (i.width as u32, i.height as u32);
+                    if rotated {
+                        (h, w)
+                    } else {
+                        (w, h)
+                    }
+                })
+            })
+        }
+        Format::Png => {
+            let mut d = zune_png::PngDecoder::new_with_options(ZCursor::new(&data[..]), options());
+            d.decode_headers().ok().and_then(|_| d.dimensions()).map(|(w, h)| (w as u32, h as u32))
+        }
+        Format::Gif => (data.len() >= 10).then(|| {
+            let n = |o: usize| u16::from_le_bytes([data[o], data[o + 1]]) as u32;
+            (n(6), n(8))
+        }),
+        Format::Webp => image_webp::WebPDecoder::new(Cursor::new(&data[..])).ok().map(|d| d.dimensions()),
+        Format::Bmp => {
+            let mut d = zune_bmp::BmpDecoder::new_with_options(ZCursor::new(&data[..]), options());
+            d.decode_headers().ok().and_then(|_| d.dimensions()).map(|(w, h)| (w as u32, h as u32))
+        }
+        Format::Os(_) => None,
+    };
+    let dims = match dims {
+        Some(d) => d,
+        None => os_dimensions(path)?,
+    };
+    Ok(Info { width: dims.0, height: dims.1, format, bytes: data.len() as u64 })
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn os_dimensions(path: &Path) -> Result<(u32, u32)> {
+    os::dimensions(path)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn os_dimensions(_path: &Path) -> Result<(u32, u32)> {
+    Err("unsupported or corrupt image".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orientation_rotates_90_clockwise() {
+        // 2x1 image [A, B] with orientation 6 becomes 1x2 [A, B] top to bottom.
+        let (w, h, out) = orient(2, 1, vec![1, 1, 1, 1, 2, 2, 2, 2], 6);
+        assert_eq!((w, h, out[0], out[4]), (1, 2, 1, 2));
+    }
+
+    #[test]
+    fn exif_both_endians() {
+        let le = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0";
+        let be = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x08\0\0";
+        assert_eq!(exif_orientation(le), 6);
+        assert_eq!(exif_orientation(be), 8);
+        assert_eq!(exif_orientation(b"junk"), 1);
+    }
+
+    #[test]
+    fn rgb_to_bgra() {
+        assert_eq!(to_bgra(vec![1, 2, 3], 1, 3).unwrap().0, vec![3, 2, 1, 255]);
+    }
+}

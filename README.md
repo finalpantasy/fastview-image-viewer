@@ -45,3 +45,8 @@ Not implemented: color management (ICC), EXIF orientation for non-JPEG formats, 
 - HEIC decodes with the pure-Rust `heic` crate (tile-parallel), falling back to the OS codec
   (WIC / ImageIO). That crate is AGPL-3.0 or commercial: decide before publishing binaries.
 - Animated GIFs stream one frame at a time (`GifPlayer`), so idle memory is one frame.
+
+## License
+
+Copyright (C) 2026 finalpantasy. Licensed under the GNU Affero General Public License,
+version 3 or later (AGPL-3.0-or-later). See [LICENSE](LICENSE).

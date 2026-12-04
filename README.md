@@ -13,27 +13,22 @@
 
 ![FastView showing a landscape picture on Windows 11](docs/media/hero.png)
 
-## Speed compared with JPEGView and Windows Photos
+## Speed compared with JPEGView
 
-Time from launching the program to the picture appearing on screen, in milliseconds (median; lower is better).
+Time from launching the program to the picture appearing, in milliseconds (median of 25 launches; lower is better).
 
-| Image | FastView | JPEGView 1.3.46 | Windows Photos |
-|---|---:|---:|---:|
-| 4K JPEG | **97** | 145 | 1465 |
-| Large PNG | **377** | 1038 | 1523 |
-| WebP | **150** | 220 | 1353 |
-| Animated GIF (tie) | 179 | 185 | 1259 |
-| HEIC | **147** | 314 | 1013 |
+| Image | FastView 0.2.0 | JPEGView 1.3.46 |
+|---|---:|---:|
+| 4K JPEG | **216** | 242 |
+| 8K PNG | **523** | 1354 |
+| WebP | **263** | 397 |
+| Animated GIF | 131 | not measured |
+| HEIC | **327** | 645 |
 
-Read these with care:
-
-- One Windows 11 PC that was busy with other work. Your numbers will differ.
-- The JPEG result comes from a run on a quieter machine (about 50% CPU load). With the CPU at 100%, JPEGView was ahead on JPEG: 187 ms against 210 ms.
-- GIF is a tie.
-- 25 launches per viewer, alternating. PNG and WebP come from the quieter run; GIF, HEIC and every Windows Photos figure come from the run at 100% load.
+- One Windows 11 PC with the CPU at 100% from other work. Your numbers will differ, and the JPEG gap is small enough to be noise.
+- Windows open on a hidden desktop during the test. The benchmark could not detect JPEGView's GIF there.
+- Windows Photos cannot run on a hidden desktop. In the 0.1.0 test, with a different method, it took 1.0 to 1.5 seconds.
 - Method and tools: [bench/README.md](bench/README.md).
-
-Idle memory (working set, MB) in the loaded run: FastView 41 to 159, JPEGView 31 to 176, Photos 298 to 341. JPEGView used less on GIF (31 against 41 MB).
 
 ## Features
 
@@ -93,7 +88,7 @@ Closing the window hides it, and the process waits 30 minutes for the next pictu
 
 ### Windows
 
-1. Download `fastview-0.1.0-windows-x64.zip` from [Releases](https://github.com/finalpantasy/fastview-image-viewer/releases/latest) and unzip it.
+1. Download `fastview-0.2.0-windows-x64.zip` from [Releases](https://github.com/finalpantasy/fastview-image-viewer/releases/latest) and unzip it.
 2. In that folder, run `powershell -ExecutionPolicy Bypass -File install.ps1`.
 
 It installs for your account only (no admin rights) and registers FastView as an image viewer. Add `-AddToPath` to use `fastview` in any terminal, and `-Uninstall` to remove it.
@@ -106,7 +101,7 @@ It installs for your account only (no admin rights) and registers FastView as an
 
 ### Linux (x86_64)
 
-1. Download `fastview-0.1.0-linux-x86_64.tar.gz` and extract it.
+1. Download `fastview-0.2.0-linux-x86_64.tar.gz` and extract it.
 2. Run `sh install.sh`. It copies the program to `~/.local/bin`, adds a desktop entry and sets it as the default for common image types with `xdg-mime`.
 
 The binary was built on Ubuntu with glibc 2.43, so it needs a recent distribution; on older ones, build from source. HEIC works on Linux through the built-in decoder. AVIF, JXL, TIFF and RAW are not supported there.

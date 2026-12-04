@@ -77,6 +77,7 @@ pub fn is_supported_path(p: &Path) -> bool {
     let Some(ext) = p.extension().and_then(|e| e.to_str()) else { return false };
     let ext = ext.to_ascii_lowercase();
     matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "apng" | "gif" | "webp" | "bmp" | "dib")
+        || matches!(ext.as_str(), "heic" | "heif")
         || (cfg!(any(windows, target_os = "macos")) && OS_EXTS.contains(&ext.as_str()))
 }
 
@@ -461,7 +462,8 @@ pub fn info(path: &Path) -> Result<Info> {
     };
     let dims = match dims {
         Some(d) => d,
-        None => os_dimensions(path)?,
+        // HEIC has a built-in header parser for platforms without an OS codec.
+        None => os_dimensions(path).or_else(|e| heic::ImageInfo::from_bytes(&data).map(|i| (i.width, i.height)).map_err(|_| e))?,
     };
     Ok(Info { width: dims.0, height: dims.1, format, bytes: data.len() as u64 })
 }

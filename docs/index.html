@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FastView: Fast, Lightweight Image Viewer for Windows, macOS &amp; Linux</title>
+<meta name="description" content="FastView is a free, open-source, lightweight image viewer written in Rust. A fast Windows Photos alternative with HEIC, WebP and GIF support, for Windows and Linux.">
+<link rel="canonical" href="https://finalpantasy.github.io/fastview-image-viewer/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="FastView: Fast, Lightweight Image Viewer">
+<meta property="og:description" content="A small, fast, open-source replacement for Windows Photos. HEIC, WebP, GIF. One window, no clutter.">
+<meta property="og:url" content="https://finalpantasy.github.io/fastview-image-viewer/">
+<meta property="og:image" content="https://finalpantasy.github.io/fastview-image-viewer/media/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="FastView: Fast, Lightweight Image Viewer">
+<meta name="twitter:description" content="A small, fast, open-source replacement for Windows Photos.">
+<meta name="twitter:image" content="https://finalpantasy.github.io/fastview-image-viewer/media/og.png">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"FastView","description":"Fast, lightweight image viewer written in Rust.","applicationCategory":"MultimediaApplication","operatingSystem":"Windows 11, Linux, macOS (build from source, untested)","softwareVersion":"0.1.0","downloadUrl":"https://github.com/finalpantasy/fastview-image-viewer/releases/latest","url":"https://finalpantasy.github.io/fastview-image-viewer/","screenshot":"https://finalpantasy.github.io/fastview-image-viewer/media/hero.png","license":"https://www.gnu.org/licenses/agpl-3.0.html","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+</script>
+<style>
+:root{--bg:#fbfaf8;--fg:#1d1b22;--mute:#5d5968;--card:#fff;--line:#e6e2dc;--accent:#a3481f}
+@media (prefers-color-scheme:dark){:root{--bg:#15141a;--fg:#ececf1;--mute:#a9a6b5;--card:#1e1d25;--line:#33313d;--accent:#f2a066}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,Segoe UI,sans-serif}
+main{max-width:920px;margin:0 auto;padding:48px 20px 80px}
+h1{font-size:clamp(2rem,5vw,3rem);line-height:1.15;margin:0 0 12px}
+h2{margin:56px 0 12px}
+p.lead{font-size:1.2rem;color:var(--mute);margin:0 0 24px}
+a{color:var(--accent)}
+.btn{display:inline-block;padding:12px 20px;border-radius:8px;border:1px solid var(--accent);text-decoration:none;font-weight:600;margin:0 8px 8px 0}
+.btn.main{background:var(--accent);color:var(--bg)}
+img{max-width:100%;height:auto;border-radius:10px;border:1px solid var(--line);display:block}
+.shots{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:var(--card)}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:right}
+th:first-child,td:first-child{text-align:left}
+small,li.note{color:var(--mute)}
+</style>
+</head>
+<body>
+<main>
+<h1>FastView: a fast, lightweight image viewer</h1>
+<p class="lead">A small replacement for Windows Photos that opens one window and gets your picture on screen. Free and open source, written in Rust, for Windows and Linux. macOS builds from source and is untested.</p>
+<p>
+<a class="btn main" href="https://github.com/finalpantasy/fastview-image-viewer/releases/latest">Download for Windows</a>
+<a class="btn" href="https://github.com/finalpantasy/fastview-image-viewer/releases/latest">Download for Linux</a>
+<a class="btn" href="https://github.com/finalpantasy/fastview-image-viewer">Source on GitHub</a>
+<a class="btn" href="https://ko-fi.com/finalpantasy">Support on Ko-fi</a>
+</p>
+<img src="media/hero.png" width="1598" height="969" alt="FastView showing a landscape picture on Windows 11">
+
+<h2>Speed compared with JPEGView and Windows Photos</h2>
+<p>Milliseconds from launch to the picture on screen (median, lower is better).</p>
+<div class="scroll"><table>
+<tr><th>Image</th><th>FastView</th><th>JPEGView 1.3.46</th><th>Windows Photos</th></tr>
+<tr><td>4K JPEG</td><td><b>97</b></td><td>145</td><td>1465</td></tr>
+<tr><td>Large PNG</td><td><b>377</b></td><td>1038</td><td>1523</td></tr>
+<tr><td>WebP</td><td><b>150</b></td><td>220</td><td>1353</td></tr>
+<tr><td>Animated GIF (tie)</td><td>179</td><td>185</td><td>1259</td></tr>
+<tr><td>HEIC</td><td><b>147</b></td><td>314</td><td>1013</td></tr>
+</table></div>
+<ul>
+<li class="note">One Windows 11 PC that was busy with other work. Your numbers will differ.</li>
+<li class="note">The JPEG result comes from a run on a quieter machine (about 50% CPU load). At 100% load JPEGView was ahead on JPEG: 187 ms against 210 ms.</li>
+<li class="note">GIF is a tie.</li>
+<li class="note">25 launches per viewer, alternating. PNG and WebP come from the quieter run; GIF, HEIC and every Windows Photos figure come from the run at 100% load.</li>
+<li class="note"><a href="https://github.com/finalpantasy/fastview-image-viewer/blob/main/bench/README.md">How it was measured</a></li>
+</ul>
+
+<h2>What it does</h2>
+<ul>
+<li>Opens JPEG, PNG, GIF, WebP, BMP and HEIC; AVIF, JXL, TIFF, ICO and camera RAW through the codecs installed in Windows or macOS.</li>
+<li>Keeps to one window. A second launch hands over its file and exits.</li>
+<li>Browses the folder with the next picture loaded ahead.</li>
+<li>Zoom, pan, actual size, fullscreen, animated GIF and WebP.</li>
+<li>Copies to the clipboard and deletes to the Recycle Bin or Trash.</li>
+<li><code>fastview --info photo.jpg</code> prints size and format as JSON.</li>
+</ul>
+
+<h2>Screenshots</h2>
+<div class="shots">
+<img src="media/zoom.png" width="1598" height="969" loading="lazy" alt="FastView zoomed in to 156 percent">
+<img src="media/playback.gif" width="800" height="485" loading="lazy" alt="Animated GIF playing in FastView">
+</div>
+
+<p><small>Licensed under AGPL-3.0-or-later. Install steps and keyboard shortcuts are in the <a href="https://github.com/finalpantasy/fastview-image-viewer#install">README</a>.</small></p>
+</main>
+</body>
+</html>

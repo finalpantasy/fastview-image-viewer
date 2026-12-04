@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://finalpantasy.github.io/fastview-image-viewer/sitemap.xml

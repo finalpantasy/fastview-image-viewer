@@ -8,7 +8,10 @@
   Also add the install folder to your user PATH so `fastview --info` works in any shell.
 #>
 param(
-  [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\fastview.exe'),
+  [string]$Exe = $(
+    $beside = Join-Path $PSScriptRoot 'fastview.exe'
+    if (Test-Path $beside) { $beside } else { Join-Path $PSScriptRoot '..\..\target\release\fastview.exe' }
+  ),
   [switch]$AddToPath,
   [switch]$Uninstall
 )

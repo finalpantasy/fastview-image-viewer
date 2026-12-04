@@ -6,5 +6,5 @@ Exec=fastview %f
 Icon=image-viewer
 Terminal=false
 Categories=Graphics;Viewer;
-MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;image/x-bmp;
+MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;image/x-bmp;image/heic;image/heif;
 NoDisplay=false

@@ -1,52 +1,121 @@
-# fastview
+# FastView: Fast, Lightweight Image Viewer for Windows, macOS & Linux
 
-A very small, very fast image viewer for Windows, macOS and Linux. One Rust workspace:
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-buy%20me%20a%20coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/finalpantasy)
+![Made with Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust&logoColor=white)
+![Windows, macOS, Linux](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-0078D4)
+[![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-555)](LICENSE)
 
-- `crates/core`: decoders (zune-jpeg, zune-png, zune-bmp, image-webp, gif; WIC on Windows and
-  ImageIO on macOS for HEIC, AVIF, JXL, TIFF, ICO, RAW), prefetching cache, folder navigation,
-  single-instance IPC.
-- `crates/fastview`: the app. winit + softbuffer (CPU present, no GPU or UI toolkit), SIMD scaling
-  with fast_image_resize.
-- `crates/bench`: `fvbench`, the Windows benchmark and window-driving test tool.
+**A small, fast replacement for Windows Photos that opens one window and gets your picture on screen.**
 
-## Use
+[Download the latest release](https://github.com/finalpantasy/fastview-image-viewer/releases/latest) · [Website](https://finalpantasy.github.io/fastview-image-viewer/)
 
-```
-fastview <image or folder>     open it, or hand it to the running window and exit
-fastview --info <image>        JSON: path, width, height, format, bytes (no window, header only)
-```
+![FastView showing a landscape picture on Windows 11](docs/media/hero.png)
 
-Keys: arrows / wheel next and previous, Home/End, Ctrl+wheel or +/- zoom, drag to pan, double click
-toggles fit and 1:1, `0` fit, `1` actual size, `F`/F11 fullscreen, Ctrl+C copy, Delete to Recycle
-Bin/Trash, Esc closes. Dropping a file on the window opens it.
+## Speed compared with JPEGView and Windows Photos
 
-Single instance: the first launch owns a named pipe (Windows) or Unix socket (macOS/Linux). Later
-launches send their path, wait for an acknowledgement, and exit; they give up after 8 seconds so a
-hung window can never pile up processes. When started from a script with captured output the window
-detaches, so the caller is not blocked.
+Time from launching the program to the picture appearing on screen, in milliseconds (median; lower is better).
 
-## Build and install
+| Image | FastView | JPEGView 1.3.46 | Windows Photos |
+|---|---:|---:|---:|
+| 4K JPEG | **97** | 145 | 1465 |
+| Large PNG | **377** | 1038 | 1523 |
+| WebP | **150** | 220 | 1353 |
+| Animated GIF (tie) | 179 | 185 | 1259 |
+| HEIC | **147** | 314 | 1013 |
+
+Read these with care:
+
+- One Windows 11 PC that was busy with other work. Your numbers will differ.
+- The JPEG result comes from a run on a quieter machine (about 50% CPU load). With the CPU at 100%, JPEGView was ahead on JPEG: 187 ms against 210 ms.
+- GIF is a tie.
+- 25 launches per viewer, alternating. PNG and WebP come from the quieter run; GIF, HEIC and every Windows Photos figure come from the run at 100% load.
+- Method and tools: [bench/README.md](bench/README.md).
+
+Idle memory (working set, MB) in the loaded run: FastView 41 to 159, JPEGView 31 to 176, Photos 298 to 341. JPEGView used less on GIF (31 against 41 MB).
+
+## Features
+
+- Opens JPEG, PNG, GIF, WebP, BMP and HEIC itself; AVIF, JXL, TIFF, ICO and camera RAW through the codecs installed in Windows or macOS.
+- One window only. A second launch hands its file to the running window and exits, so a script cannot pile up processes.
+- Next and previous through the folder, with the neighboring pictures loaded ahead.
+- Zoom, pan, fit, actual size and fullscreen.
+- Animated GIF and WebP playback.
+- Copy to clipboard, and delete to the Recycle Bin or Trash.
+- `--info` prints image details as JSON without opening a window.
+- A single Windows executable of about 2.5 MB.
+
+![Zoomed in to 156 percent](docs/media/zoom.png)
+
+![Animated GIF playing in FastView](docs/media/playback.gif)
+
+## Keyboard and mouse
+
+| Action | Keys |
+|---|---|
+| Next / previous image | Arrow keys, mouse wheel |
+| First / last image | Home, End |
+| Zoom | Ctrl+wheel, `+`, `-` |
+| Pan | Drag |
+| Fit / actual size | `0` / `1`, double-click toggles |
+| Fullscreen | `F` or F11 |
+| Copy image | Ctrl+C |
+| Delete to Recycle Bin / Trash | Delete |
+| Close | Esc |
+
+## Install
+
+### Windows
+
+1. Download `fastview-0.1.0-windows-x64.zip` from [Releases](https://github.com/finalpantasy/fastview-image-viewer/releases/latest) and unzip it.
+2. In that folder, run `powershell -ExecutionPolicy Bypass -File install.ps1`.
+
+It installs for your account only (no admin rights) and registers FastView as an image viewer. Add `-AddToPath` to use `fastview` in any terminal, and `-Uninstall` to remove it.
+
+**Set it as the default.** Windows 11 does not let programs do this, so do it once yourself:
+
+1. Open Settings > Apps > Default apps.
+2. Search for `fastview` and open it.
+3. Click `.jpg`, choose fastview and click Set default. Repeat for the other types you want.
+
+### Linux (x86_64)
+
+1. Download `fastview-0.1.0-linux-x86_64.tar.gz` and extract it.
+2. Run `sh install.sh`. It copies the program to `~/.local/bin`, adds a desktop entry and sets it as the default for common image types with `xdg-mime`.
+
+The binary was built on Ubuntu with glibc 2.43, so it needs a recent distribution; on older ones, build from source. HEIC works on Linux through the built-in decoder. AVIF, JXL, TIFF and RAW are not supported there.
+
+### macOS (build from source)
+
+macOS is untested. The code passes a compile check for Apple silicon, but nobody has run it and no macOS binary is published.
 
 ```
 cargo build --release
-powershell -File install\windows\install.ps1          # registers under Settings > Default apps
-sh install/linux/install.sh                           # .desktop + xdg-mime
-sh install/macos/make-app.sh                          # fastview.app with document types
+sh install/macos/make-app.sh
 ```
 
-Windows 11 will not let a program set itself as default; the script prints the clicks.
-`FASTVIEW_INSTANCE=name` gives a private single-instance namespace (used by tests).
-`FASTVIEW_TIMING=<file>` appends stage timings; `FASTVIEW_EXIT_AFTER_FIRST=1` quits after the first frame.
+Then pick an image in Finder, choose Get Info, set "Open with" to fastview and click Change All.
 
-Not implemented: color management (ICC), EXIF orientation for non-JPEG formats, APNG animation.
+## Build from source
 
-## Notes
+```
+cargo build --release
+```
 
-- HEIC decodes with the pure-Rust `heic` crate (tile-parallel), falling back to the OS codec
-  (WIC / ImageIO). That crate is AGPL-3.0 or commercial: decide before publishing binaries.
-- Animated GIFs stream one frame at a time (`GifPlayer`), so idle memory is one frame.
+The workspace has three crates: `crates/core` (decoders, cache, folder navigation, single instance), `crates/fastview` (the window, using winit and softbuffer with SIMD scaling) and `crates/bench` (the Windows benchmark tool).
+
+## For scripts and agents
+
+```
+fastview --info photo.jpg
+{"path":"photo.jpg","width":3840,"height":2160,"format":"jpeg","bytes":3225479}
+```
+
+`--info` reads the header only and never opens a window. `fastview <file or folder>` returns at once when its output is captured. Set `FASTVIEW_INSTANCE=name` for a private single-instance namespace in tests.
+
+## Not implemented yet
+
+Color management (ICC profiles), EXIF rotation outside JPEG, and APNG animation.
 
 ## License
 
-Copyright (C) 2026 finalpantasy. Licensed under the GNU Affero General Public License,
-version 3 or later (AGPL-3.0-or-later). See [LICENSE](LICENSE).
+Copyright (C) 2026 finalpantasy. Licensed under the [GNU Affero General Public License, version 3 or later](LICENSE). HEIC decoding uses the AGPL [`heic`](https://crates.io/crates/heic) crate. HEVC may be covered by patents in some countries.

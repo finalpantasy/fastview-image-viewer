@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 fast_image_resize = "6.2.0"
 fastview-core = { path = "../core" }

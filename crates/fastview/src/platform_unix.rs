@@ -125,3 +125,9 @@ pub fn cloak(_window: &Window, _on: bool) -> bool {
 pub fn show_fast(_window: &Window) -> bool {
     false
 }
+
+pub fn hide(window: &Window) {
+    window.set_visible(false);
+}
+
+pub fn trim_memory() {}

@@ -1,4 +1,4 @@
-use super::{decode, encode, Claim};
+use super::{decode, encode, Claim, Message};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -24,7 +24,7 @@ fn runtime_dir(name: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-pub fn claim(name: &str, path: Option<&PathBuf>) -> std::io::Result<Claim> {
+pub fn claim(name: &str, msg: &Message) -> std::io::Result<Claim> {
     let dir = runtime_dir(name)?;
     let sock = dir.join("sock");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -37,7 +37,7 @@ pub fn claim(name: &str, path: Option<&PathBuf>) -> std::io::Result<Claim> {
         }
         let sent = UnixStream::connect(&sock).and_then(|mut s| {
             s.set_read_timeout(Some(Duration::from_secs(3)))?;
-            s.write_all(&encode(path))?;
+            s.write_all(&encode(msg))?;
             s.shutdown(std::net::Shutdown::Write)?;
             s.read_exact(&mut [0u8; 1])
         });
@@ -50,7 +50,7 @@ pub fn claim(name: &str, path: Option<&PathBuf>) -> std::io::Result<Claim> {
 }
 
 impl Server {
-    pub fn serve(self, mut on_open: impl FnMut(Option<PathBuf>) + Send + 'static) {
+    pub fn serve(self, mut on_open: impl FnMut(Message) + Send + 'static) {
         std::thread::spawn(move || {
             let Server { listener, lock: _lock } = self;
             for mut s in listener.incoming().flatten() {

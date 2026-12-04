@@ -3,7 +3,7 @@ use crate::platform;
 use crate::view::{Painter, View, Zoom};
 use fastview_core::cache::Loader;
 use fastview_core::decode::{Frame, GifPlayer, Image};
-use fastview_core::instance::Server;
+use fastview_core::instance::{Message, Server};
 use fastview_core::nav::Folder;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -20,6 +20,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 pub enum UserEvent {
     Loaded,
     Open(Option<PathBuf>),
+    Quit,
     Scanned(PathBuf, Folder),
 }
 
@@ -52,9 +53,19 @@ struct App {
     start: Instant,
     timed: bool,
     cloaked: bool,
+    /// Closing hides the window and keeps the process warm for the next open.
+    options: Options,
+    hidden_since: Option<Instant>,
 }
 
-pub fn run(server: Server, path: Option<PathBuf>, start: Instant) -> Result<(), String> {
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub resident: bool,
+    /// Exit a hidden resident after this long; None = never.
+    pub idle: Option<Duration>,
+}
+
+pub fn run(server: Server, path: Option<PathBuf>, start: Instant, options: Options) -> Result<(), String> {
     static PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
     let loader = Loader::new(|| {
         if let Some(p) = PROXY.get() {
@@ -71,8 +82,11 @@ pub fn run(server: Server, path: Option<PathBuf>, start: Instant) -> Result<(), 
     let proxy = event_loop.create_proxy();
     let _ = PROXY.set(proxy.clone());
     let p = proxy.clone();
-    server.serve(move |path| {
-        let _ = p.send_event(UserEvent::Open(path));
+    server.serve(move |message| {
+        let _ = p.send_event(match message {
+            Message::Open(path) => UserEvent::Open(path),
+            Message::Quit => UserEvent::Quit,
+        });
     });
     platform::install_open_handler(proxy.clone());
     let mut app = App {
@@ -97,6 +111,8 @@ pub fn run(server: Server, path: Option<PathBuf>, start: Instant) -> Result<(), 
         start,
         timed: false,
         cloaked: false,
+        options,
+        hidden_since: None,
     };
     if let Some(p) = path {
         app.open(p);
@@ -116,6 +132,64 @@ impl App {
             let folder = Folder::scan(&path);
             let _ = proxy.send_event(UserEvent::Scanned(path, folder));
         });
+    }
+
+    /// Esc, q and the close button: hide and stay warm, or exit when not resident.
+    fn close(&mut self, el: &ActiveEventLoop) {
+        let Some(gfx) = &mut self.gfx else { return el.exit() };
+        if !self.options.resident {
+            return el.exit();
+        }
+        gfx.window.set_fullscreen(None);
+        platform::hide(&gfx.window);
+        // Give back the window buffer, the decoded images and the working set.
+        if let Some(one) = NonZeroU32::new(1) {
+            let _ = gfx.surface.resize(one, one);
+        }
+        self.folder = None;
+        self.shown = None;
+        self.error = None;
+        self.note = None;
+        self.next_frame = None;
+        self.player = None;
+        self.anim = None;
+        self.frame = 0;
+        self.view = View::fit();
+        self.dragging = false;
+        self.loader.want(Vec::new());
+        self.hidden_since = Some(Instant::now());
+        platform::trim_memory();
+    }
+
+    /// Bring a hidden window back with the new picture already painted.
+    fn reopen(&mut self, path: Option<PathBuf>) {
+        let t = Instant::now();
+        self.hidden_since = None;
+        let Some(gfx) = &self.gfx else { return };
+        let window = gfx.window.clone();
+        // Start decoding first so it runs while the window comes back.
+        if let Some(p) = path {
+            self.open(p);
+        }
+        let cloaked = platform::cloak(&window, true);
+        if !(cloaked && platform::show_fast(&window)) {
+            window.set_visible(true);
+        }
+        platform::raise(&window);
+        crate::mark(t, "warm_shown");
+        if let Some(p) = self.current().cloned() {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while self.loader.get(&p).is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.refresh();
+        self.paint(false);
+        if cloaked {
+            platform::cloak(&window, false);
+        }
+        crate::mark(t, "warm_painted");
+        self.redraw();
     }
 
     fn current(&self) -> Option<&PathBuf> {
@@ -331,7 +405,7 @@ impl App {
     fn key(&mut self, el: &ActiveEventLoop, key: Key) {
         let command = self.mods.control_key() || self.mods.super_key();
         match key.as_ref() {
-            Key::Named(NamedKey::Escape) => el.exit(),
+            Key::Named(NamedKey::Escape) => self.close(el),
             Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown | NamedKey::PageDown | NamedKey::Space) => self.step(1),
             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp | NamedKey::PageUp | NamedKey::Backspace) => {
                 // Cmd+Backspace is "move to Trash" on macOS.
@@ -346,8 +420,9 @@ impl App {
             Key::Named(NamedKey::Delete) => self.delete(),
             Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
             Key::Character("c" | "C") if command => self.copy(),
-            Key::Character("w" | "q") if command => el.exit(),
-            Key::Character("q") => el.exit(),
+            Key::Character("q" | "Q") if command => el.exit(),
+            Key::Character("w" | "W") if command => self.close(el),
+            Key::Character("q") => self.close(el),
             Key::Character("f" | "F") => self.toggle_fullscreen(),
             Key::Character("+" | "=") => self.zoom_by(1.25, false),
             Key::Character("-") => self.zoom_by(0.8, false),
@@ -380,6 +455,11 @@ impl App {
             // OLE drag and drop setup costs startup time; dropping files onto the exe still works.
             use winit::platform::windows::WindowAttributesExtWindows;
             attrs = attrs.with_drag_and_drop(false);
+            // Icon 1 in the exe resources (see fastview.rc).
+            use winit::platform::windows::IconExtWindows;
+            if let Ok(icon) = winit::window::Icon::from_resource(1, None) {
+                attrs = attrs.with_window_icon(Some(icon.clone())).with_taskbar_icon(Some(icon));
+            }
         }
         let window = Rc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         platform::dark_title_bar(&window);
@@ -400,7 +480,7 @@ impl ApplicationHandler<UserEvent> for App {
             Ok(g) => self.gfx = Some(g),
             Err(e) => {
                 eprintln!("fastview: {e}");
-                return el.exit();
+                return self.close(el);
             }
         }
         crate::mark(self.start, "window");
@@ -437,9 +517,11 @@ impl ApplicationHandler<UserEvent> for App {
         self.redraw();
     }
 
-    fn user_event(&mut self, _el: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Loaded => self.refresh(),
+            UserEvent::Quit => el.exit(),
+            UserEvent::Open(path) if self.hidden_since.is_some() => self.reopen(path),
             UserEvent::Open(path) => {
                 if let Some(p) = path {
                     self.open(p);
@@ -459,8 +541,14 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn new_events(&mut self, _el: &ActiveEventLoop, cause: StartCause) {
+    fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            return;
+        }
+        if let (Some(since), Some(idle)) = (self.hidden_since, self.options.idle) {
+            if since.elapsed() >= idle {
+                el.exit();
+            }
             return;
         }
         let Some((_, image)) = &self.shown else { return };
@@ -508,6 +596,13 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         // A minimized window animates nothing.
         let hidden = self.gfx.as_ref().is_some_and(|g| g.window.is_minimized() == Some(true));
+        if let Some(since) = self.hidden_since {
+            el.set_control_flow(match self.options.idle {
+                Some(idle) => ControlFlow::WaitUntil(since + idle),
+                None => ControlFlow::Wait,
+            });
+            return;
+        }
         el.set_control_flow(match self.next_frame.filter(|_| !hidden) {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -516,7 +611,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => self.close(el),
             WindowEvent::RedrawRequested => self.paint(false),
             WindowEvent::Resized(_) => self.redraw(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),

@@ -46,7 +46,12 @@ Copy-Item -Force $Exe $target
 
 $cmd = "`"$target`" `"%1`""
 New-Item -Force "HKCU:\Software\Classes\$progId" -Value 'Image (fastview)' | Out-Null
-New-Item -Force "HKCU:\Software\Classes\$progId\DefaultIcon" -Value "`"$target`",0" | Out-Null
+# File-type icon for associated images; falls back to the app icon.
+$fileIcon = Join-Path $dir 'filetype.ico'
+Copy-Item -Force (Join-Path (Split-Path $Exe) 'filetype.ico') $fileIcon -ErrorAction SilentlyContinue
+if (-not (Test-Path $fileIcon)) { Copy-Item -Force (Join-Path $PSScriptRoot '..\..\assets\icon\out\filetype.ico') $fileIcon -ErrorAction SilentlyContinue }
+$iconValue = if (Test-Path $fileIcon) { "`"$fileIcon`"" } else { "`"$target`",0" }
+New-Item -Force "HKCU:\Software\Classes\$progId\DefaultIcon" -Value $iconValue | Out-Null
 New-Item -Force "HKCU:\Software\Classes\$progId\shell\open\command" -Value $cmd | Out-Null
 
 New-Item -Force 'HKCU:\Software\Classes\Applications\fastview.exe\shell\open\command' -Value $cmd | Out-Null

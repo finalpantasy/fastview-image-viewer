@@ -10,16 +10,37 @@ pub enum Claim {
     Forwarded,
 }
 
-/// Wire format: a version byte, then the path's OS bytes (empty = just raise the window).
-fn encode(path: Option<&PathBuf>) -> Vec<u8> {
-    let mut out = vec![1u8];
-    if let Some(p) = path {
-        out.extend_from_slice(p.as_os_str().as_encoded_bytes());
-    }
-    out
+/// What a launch asks the running instance to do.
+pub enum Message {
+    /// Show this path (None: just bring the window forward).
+    Open(Option<PathBuf>),
+    /// Exit the resident process.
+    Quit,
 }
 
-fn decode(message: &[u8]) -> Option<PathBuf> {
+/// Wire format: a version byte (1 = open, 2 = quit), then for open the path's OS bytes.
+fn encode(m: &Message) -> Vec<u8> {
+    match m {
+        Message::Quit => vec![2u8],
+        Message::Open(path) => {
+            let mut out = vec![1u8];
+            if let Some(p) = path {
+                out.extend_from_slice(p.as_os_str().as_encoded_bytes());
+            }
+            out
+        }
+    }
+}
+
+fn decode(message: &[u8]) -> Message {
+    if message.first() == Some(&2) {
+        Message::Quit
+    } else {
+        Message::Open(decode_path(message))
+    }
+}
+
+fn decode_path(message: &[u8]) -> Option<PathBuf> {
     let bytes = message.get(1..).filter(|b| !b.is_empty())?.to_vec();
     #[cfg(unix)]
     {

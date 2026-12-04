@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="card" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#4cc2ff"/>
+      <stop offset="0.55" stop-color="#0f6cbd"/>
+      <stop offset="1" stop-color="#0b3a8c"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.38"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="far" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d6f0ff"/>
+      <stop offset="1" stop-color="#8fd0ff"/>
+    </linearGradient>
+    <linearGradient id="near" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c7e8ff"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe28a"/>
+      <stop offset="1" stop-color="#ffb02e"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd54a"/>
+      <stop offset="1" stop-color="#ff8a1f"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#04204f" flood-opacity="0.45"/>
+    </filter>
+    <clipPath id="clip"><rect x="20" y="30" width="216" height="186" rx="40"/></clipPath>
+  </defs>
+  <rect x="20" y="30" width="216" height="186" rx="40" fill="url(#card)" filter="url(#shadow)"/>
+  <g clip-path="url(#clip)">
+    <circle cx="170" cy="92" r="23" fill="url(#sun)"/>
+    <path d="M10 216 L92 98 Q100 87 108 98 L170 190 L200 150 Q208 140 216 150 L260 216 Z" fill="url(#far)"/>
+    <path d="M-10 216 L64 138 Q76 126 88 138 L150 216 Z" fill="url(#near)"/>
+    <rect x="20" y="30" width="216" height="93" fill="url(#sheen)"/>
+  </g>
+  <rect x="21" y="31" width="214" height="184" rx="39" fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="2"/>
+  <g filter="url(#shadow)">
+    <circle cx="196" cy="186" r="46" fill="url(#bolt)"/>
+  </g>
+  <path d="M206 150 L172 192 H192 L184 224 L222 178 H201 Z" fill="#fff"/>
+</svg>

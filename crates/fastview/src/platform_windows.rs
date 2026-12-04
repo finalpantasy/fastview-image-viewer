@@ -200,3 +200,19 @@ pub fn show_fast(window: &Window) -> bool {
     unsafe { ShowWindow(h, SW_SHOWNA) };
     true
 }
+
+pub fn hide(window: &Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    if let Some(h) = hwnd(window) {
+        // SAFETY: our own window handle.
+        unsafe { ShowWindow(h, SW_HIDE) };
+    }
+}
+
+/// Hand idle pages back to the system; they fault back in when the window returns.
+pub fn trim_memory() {
+    use windows_sys::Win32::System::Threading::SetProcessWorkingSetSize;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: the pseudo handle of this process; (-1, -1) means "empty the working set".
+    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}

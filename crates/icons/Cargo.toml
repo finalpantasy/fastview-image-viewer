@@ -1,0 +1,12 @@
+[package]
+name = "fvicons"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+resvg = "0.50.0"
+ico = "0.6.0"
+icns = "0.5.0"
+png = "0.17"

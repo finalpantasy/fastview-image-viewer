@@ -1,5 +1,4 @@
-use super::{decode, encode, Claim};
-use std::path::PathBuf;
+use super::{decode, encode, Claim, Message};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
@@ -22,10 +21,10 @@ fn pipe_name(name: &str) -> Vec<u16> {
     format!(r"\\.\pipe\{name}-{user}-{session}").encode_utf16().chain([0]).collect()
 }
 
-pub fn claim(name: &str, path: Option<&PathBuf>) -> std::io::Result<Claim> {
+pub fn claim(name: &str, msg: &Message) -> std::io::Result<Claim> {
     let wide = pipe_name(name);
     let pipe = PCWSTR(wide.as_ptr());
-    let message = encode(path);
+    let message = encode(msg);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         // SAFETY: `wide` is NUL terminated and outlives every call; the client handle is closed.
@@ -83,7 +82,7 @@ pub fn claim(name: &str, path: Option<&PathBuf>) -> std::io::Result<Claim> {
 }
 
 impl Server {
-    pub fn serve(self, mut on_open: impl FnMut(Option<PathBuf>) + Send + 'static) {
+    pub fn serve(self, mut on_open: impl FnMut(Message) + Send + 'static) {
         std::thread::spawn(move || {
             let h = HANDLE(self.0 as *mut _);
             let mut buf = vec![0u8; 1 << 16];

@@ -4,7 +4,10 @@ set -e
 bin="${1:-$(dirname "$0")/../../target/release/fastview}"
 out="${2:-.}/fastview.app"
 rm -rf "$out"
-mkdir -p "$out/Contents/MacOS"
+mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
+icns="$(dirname "$0")/../../assets/icon/out/fastview.icns"
+[ -f "$icns" ] || icns="$(dirname "$0")/fastview.icns"
+[ -f "$icns" ] && cp "$icns" "$out/Contents/Resources/fastview.icns"
 cp "$bin" "$out/Contents/MacOS/fastview"
 cat > "$out/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -16,6 +19,7 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>0.1.0</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>fastview</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleDocumentTypes</key><array>

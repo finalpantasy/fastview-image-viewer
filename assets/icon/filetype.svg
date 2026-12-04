@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dfe7f2"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#b8c6da"/>
+    </linearGradient>
+    <linearGradient id="photo" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#4cc2ff"/>
+      <stop offset="1" stop-color="#0b4fb0"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-10%" width="140%" height="130%">
+      <feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#0a1f44" flood-opacity="0.35"/>
+    </filter>
+    <clipPath id="pc"><rect x="64" y="104" width="128" height="104" rx="14"/></clipPath>
+  </defs>
+  <path d="M52 20 H152 L212 80 V220 Q212 236 196 236 H60 Q44 236 44 220 V36 Q44 20 60 20 Z" fill="url(#page)" stroke="#9fb0c8" stroke-width="2" filter="url(#shadow)"/>
+  <path d="M152 20 V64 Q152 80 168 80 H212 Z" fill="url(#fold)" stroke="#9fb0c8" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="64" y="104" width="128" height="104" rx="14" fill="url(#photo)"/>
+  <g clip-path="url(#pc)">
+    <circle cx="160" cy="132" r="13" fill="#ffd25a"/>
+    <path d="M56 208 L104 138 Q112 128 120 138 L162 208 Z" fill="#fff"/>
+    <path d="M118 208 L152 170 Q160 162 168 170 L200 208 Z" fill="#bfe6ff"/>
+  </g>
+</svg>

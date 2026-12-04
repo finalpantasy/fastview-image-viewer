@@ -4,6 +4,7 @@ mod platform;
 mod view;
 
 use fastview_core::{decode, instance};
+use fastview_core::instance::Message;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,10 +12,13 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "fastview [<image or folder>]   open it, reusing the running window
 fastview --info <image>        print width, height, format and size as JSON
+fastview --quit                close the resident (hidden) process
+fastview --no-resident         exit on close instead of staying warm (also FASTVIEW_RESIDENT=0)
+fastview --idle-minutes N      exit after N idle minutes hidden (default 30, 0 = never)
 fastview --version | --help
 
 Keys: arrows/wheel next and previous, Home/End, Ctrl+wheel or +/- zoom, drag pan,
-0 fit, 1 actual size, F or F11 fullscreen, Ctrl+C copy, Delete trash, Esc close.";
+0 fit, 1 actual size, F or F11 fullscreen, Ctrl+C copy, Delete trash, Esc close, I info.";
 
 fn say(text: &str, error: bool) {
     use std::io::Write;
@@ -66,10 +70,33 @@ fn main() {
     let mut path: Option<PathBuf> = None;
     let mut want_info = false;
     let mut options = true;
+    let mut quit = false;
+    // Resident by default on Windows only: Wayland cannot hide a window.
+    let mut resident = match std::env::var("FASTVIEW_RESIDENT").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => cfg!(windows),
+    };
+    let mut idle_minutes: u64 = std::env::var("FASTVIEW_IDLE_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+    let mut skip_value: Option<()> = None;
     for arg in std::env::args_os().skip(1) {
+        if skip_value.take().is_some() {
+            match arg.to_str().and_then(|v| v.parse().ok()) {
+                Some(n) => idle_minutes = n,
+                None => {
+                    say("--idle-minutes needs a number", true);
+                    exit(2);
+                }
+            }
+            continue;
+        }
         match arg.to_str() {
             Some("--") if options => options = false,
             Some("--info") if options => want_info = true,
+            Some("--quit") if options => quit = true,
+            Some("--resident") if options => resident = true,
+            Some("--no-resident") if options => resident = false,
+            Some("--idle-minutes") if options => skip_value = Some(()),
             Some("--help" | "-h") if options => {
                 say(USAGE, false);
                 return;
@@ -105,6 +132,11 @@ fn main() {
             exit(1);
         }
     }
+    if quit {
+        // Becoming primary means nothing was running; dropping the server is enough.
+        let _ = instance::claim(&instance_name(), &Message::Quit);
+        return;
+    }
     // Launched from a script or terminal: hand off to a detached copy so the caller is not
     // blocked (or its output pipes held open) for as long as the window stays up.
     if platform::detach() {
@@ -119,9 +151,7 @@ fn main() {
             exit(3);
         }
     });
-    // FASTVIEW_INSTANCE gives tests a private namespace.
-    let name = std::env::var("FASTVIEW_INSTANCE").unwrap_or_else(|_| "fastview".into());
-    let server = match instance::claim(&name, path.as_ref()) {
+    let server = match instance::claim(&instance_name(), &Message::Open(path.clone())) {
         Ok(instance::Claim::Primary(server)) => server,
         Ok(instance::Claim::Forwarded) => return,
         Err(e) => {
@@ -133,10 +163,16 @@ fn main() {
     mark(start, "claimed");
     // Do not keep the launch folder locked.
     let _ = std::env::set_current_dir(std::env::temp_dir());
-    if let Err(e) = app::run(server, path, start) {
+    let idle = (idle_minutes > 0).then(|| Duration::from_secs(idle_minutes * 60));
+    if let Err(e) = app::run(server, path, start, app::Options { resident, idle }) {
         say(&format!("fastview: {e}"), true);
         exit(1);
     }
+}
+
+/// FASTVIEW_INSTANCE gives tests a private namespace.
+fn instance_name() -> String {
+    std::env::var("FASTVIEW_INSTANCE").unwrap_or_else(|_| "fastview".into())
 }
 
 /// Stage timing, appended to the FASTVIEW_TIMING log.

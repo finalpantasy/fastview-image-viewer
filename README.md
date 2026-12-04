@@ -1,3 +1,5 @@
+<img src="assets/icon/out/icon-512.png" width="96" height="96" alt="FastView icon">
+
 # FastView: Fast, Lightweight Image Viewer for Windows, macOS & Linux
 
 [![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-buy%20me%20a%20coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/finalpantasy)
@@ -41,8 +43,11 @@ Idle memory (working set, MB) in the loaded run: FastView 41 to 159, JPEGView 31
 - Zoom, pan, fit, actual size and fullscreen.
 - Animated GIF and WebP playback.
 - Copy to clipboard, and delete to the Recycle Bin or Trash.
+- Rotate, flip and mark up, then save a copy or save over the original.
+- EXIF orientation and ICC color profiles are applied.
+- On Windows, closing the window keeps a hidden process ready so the next picture opens sooner.
 - `--info` prints image details as JSON without opening a window.
-- A single Windows executable of about 2.5 MB.
+- A single Windows executable of about 3.7 MB.
 
 ![Zoomed in to 156 percent](docs/media/zoom.png)
 
@@ -60,7 +65,29 @@ Idle memory (working set, MB) in the loaded run: FastView 41 to 159, JPEGView 31
 | Fullscreen | `F` or F11 |
 | Copy image | Ctrl+C |
 | Delete to Recycle Bin / Trash | Delete |
-| Close | Esc |
+| Image details | `I` |
+| Rotate right / left | `R` or Ctrl+] / Shift+R or Ctrl+[ |
+| Flip horizontal / vertical | `H` / `V` |
+| Markup mode | `E` |
+| Undo / redo markup | Ctrl+Z / Ctrl+Y |
+| Save over the original | Ctrl+S |
+| Save a copy | Ctrl+Shift+S |
+| Leave markup, close | Esc |
+
+## Editing and saving
+
+In markup mode, `P` picks the pen, `M` the highlighter, `A` the arrow, `B` the box and `T` text. Keys `1` to `6` pick a color, and `[` and `]` change the width. The toolbar does the same with the mouse.
+
+- Ctrl+Shift+S writes `name (edited).ext` next to the original without a dialog, and numbers later copies.
+- Ctrl+S first sends the original to the Recycle Bin or Trash, then writes the new file under the old name.
+- A JPEG that is only rotated or flipped is saved losslessly, by changing its EXIF orientation tag. Programs that ignore that tag will show it unrotated.
+- A JPEG with markup is re-encoded at about its original quality.
+- Formats FastView cannot write, such as GIF and HEIC, are saved as a PNG copy and the original stays. Animations cannot be edited.
+- 16-bit PNGs are saved as 8-bit.
+
+## Staying warm (Windows)
+
+Closing the window hides it, and the process waits 30 minutes for the next picture before it exits. `fastview --quit` ends it now. `--idle-minutes N` changes the wait (0 means no limit), and `--no-resident` or `FASTVIEW_RESIDENT=0` turns it off.
 
 ## Install
 
@@ -114,7 +141,7 @@ fastview --info photo.jpg
 
 ## Not implemented yet
 
-Color management (ICC profiles), EXIF rotation outside JPEG, and APNG animation.
+APNG animation, and AVIF or JPEG XL without a codec installed in the system.
 
 ## License
 

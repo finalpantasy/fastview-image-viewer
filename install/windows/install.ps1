@@ -43,6 +43,10 @@ New-Item -ItemType Directory -Force $dir | Out-Null
 # A running viewer locks its exe; ask it to close by killing only the copy installed here.
 Get-Process fastview -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $target } | Stop-Process -Force
 Copy-Item -Force $Exe $target
+# AVIF, JPEG XL and animated PNG decoders, loaded only when such a file is opened.
+$codecs = Join-Path (Split-Path $Exe) 'fastview_codecs.dll'
+if (Test-Path $codecs) { Copy-Item -Force $codecs $dir }
+else { Write-Warning 'fastview_codecs.dll not found beside fastview.exe: AVIF, JPEG XL and animated PNG support is not installed.' }
 
 $cmd = "`"$target`" `"%1`""
 New-Item -Force "HKCU:\Software\Classes\$progId" -Value 'Image (fastview)' | Out-Null

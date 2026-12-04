@@ -1,0 +1,17 @@
+[package]
+name = "fastview-codecs"
+version = "0.3.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+# Loaded by FastView the first time one of these formats opens, so their code costs the
+# program nothing at startup.
+[lib]
+name = "fastview_codecs"
+crate-type = ["cdylib"]
+
+[dependencies]
+jxl-oxide = "0.12"
+png = "0.18"
+zenavif = "0.1"
+zenpixels = "0.2"

@@ -1,5 +1,6 @@
 //! Shared core: decoding, caching, folder navigation, single instance.
 pub mod cache;
+mod codecs;
 pub mod color;
 pub mod decode;
 pub mod draw;

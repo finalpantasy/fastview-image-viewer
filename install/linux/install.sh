@@ -6,6 +6,14 @@ bin="${1:-$here/fastview}"
 [ -f "$bin" ] || bin="$here/../../target/release/fastview"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 install -m 755 "$bin" "$HOME/.local/bin/fastview"
+# AVIF, JPEG XL and animated PNG decoders, loaded only when such a file is opened.
+codecs="$(dirname "$bin")/libfastview_codecs.so"
+if [ -f "$codecs" ]; then
+  mkdir -p "$HOME/.local/lib/fastview"
+  install -m 644 "$codecs" "$HOME/.local/lib/fastview/"
+else
+  echo "Warning: libfastview_codecs.so not found: AVIF, JPEG XL and animated PNG support is not installed." >&2
+fi
 sed "s|^Exec=fastview|Exec=$HOME/.local/bin/fastview|" "$(dirname "$0")/fastview.desktop" > "$HOME/.local/share/applications/fastview.desktop"
 here_icons="$here/hicolor"; [ -d "$here_icons" ] || here_icons="$here/../../assets/icon/out/hicolor"
 if [ -d "$here_icons" ]; then

@@ -723,6 +723,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastview-codecs"
+version = "0.3.0"
+dependencies = [
+ "jxl-oxide",
+ "png 0.18.1",
+ "zenavif",
+ "zenpixels",
+]
+
+[[package]]
 name = "fastview-core"
 version = "0.3.0"
 dependencies = [
@@ -730,15 +740,13 @@ dependencies = [
  "heic",
  "image-webp",
  "jpeg-encoder",
- "jxl-oxide",
+ "libloading",
  "moxcms 0.9.2",
  "noto-sans-mono-bitmap",
  "png 0.18.1",
  "turbojpeg",
  "turbojpeg-sys",
  "windows 0.101.0",
- "zenavif",
- "zenpixels",
  "zenwebp",
  "zune-bmp",
  "zune-core",

@@ -9,6 +9,8 @@ icns="$(dirname "$0")/../../assets/icon/out/fastview.icns"
 [ -f "$icns" ] || icns="$(dirname "$0")/fastview.icns"
 [ -f "$icns" ] && cp "$icns" "$out/Contents/Resources/fastview.icns"
 cp "$bin" "$out/Contents/MacOS/fastview"
+# AVIF, JPEG XL and animated PNG decoders, loaded only when such a file is opened.
+cp "$(dirname "$bin")/libfastview_codecs.dylib" "$out/Contents/MacOS/"
 cat > "$out/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

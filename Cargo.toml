@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/fastview", "crates/bench", "crates/icons"]
-default-members = ["crates/core", "crates/fastview"]
+members = ["crates/core", "crates/fastview", "crates/bench", "crates/icons", "crates/codecs"]
+default-members = ["crates/core", "crates/fastview", "crates/codecs"]
 
 [profile.release]
 opt-level = 3

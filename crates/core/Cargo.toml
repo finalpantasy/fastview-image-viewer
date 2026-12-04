@@ -12,18 +12,19 @@ heic = { version = "0.1.6", features = ["parallel"] }
 zune-bmp = "0.5.2"
 zune-core = "0.5.4"
 zune-jpeg = "0.5.15"
+libloading = "0.8"
 png = "0.18"
 moxcms = "0.9"
 jpeg-encoder = "0.7"
-zenavif = "0.1"
-zenpixels = "0.2"
-jxl-oxide = "0.12"
 noto-sans-mono-bitmap = { version = "0.4", features = ["size_24"] }
 
 [target."cfg(windows)".dependencies]
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_Graphics_Dxgi_Common", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_IO"] }
-
-# libjpeg-turbo is built from source (cmake, plus nasm on x86). macOS uses the pure-Rust decoder.
+# libjpeg-turbo is built from source (cmake, plus nasm on x86). Not used on macOS.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-turbojpeg = { version = "1.5", default-features = false }
-turbojpeg-sys = { version = "1.2", features = ["cmake", "require-simd"] }
+turbojpeg = { version = "1.5", default-features = false, optional = true }
+turbojpeg-sys = { version = "1.2", features = ["cmake", "require-simd"], optional = true }
+
+[features]
+default = ["turbo"]
+turbo = ["dep:turbojpeg", "dep:turbojpeg-sys"]

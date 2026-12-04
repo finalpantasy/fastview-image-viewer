@@ -30,6 +30,8 @@ Time from launching the program to the picture appearing, in milliseconds (media
 - Windows Photos cannot run on a hidden desktop. In the 0.1.0 test, with a different method, it took 1.0 to 1.5 seconds.
 - Method and tools: [bench/README.md](bench/README.md).
 
+Reopening after you close the window (Windows, the hidden process still running): the picture is repainted in 75 to 86 ms, against 115 ms for a cold start. The hidden process uses 0.4 to 1.1 MB of working set and 3 to 8 MB of private memory.
+
 ## Features
 
 - Opens JPEG, PNG, GIF, WebP, BMP and HEIC itself; AVIF, JXL, TIFF, ICO and camera RAW through the codecs installed in Windows or macOS.
@@ -72,6 +74,11 @@ Time from launching the program to the picture appearing, in milliseconds (media
 ## Editing and saving
 
 In markup mode, `P` picks the pen, `M` the highlighter, `A` the arrow, `B` the box and `T` text. Keys `1` to `6` pick a color, and `[` and `]` change the width. The toolbar does the same with the mouse.
+
+![Markup mode with a highlighter, arrow and box](docs/media/markup.png)
+
+![Image details on the I key](docs/media/info.png)
+
 
 - Ctrl+Shift+S writes `name (edited).ext` next to the original without a dialog, and numbers later copies.
 - Ctrl+S first sends the original to the Recycle Bin or Trash, then writes the new file under the old name.

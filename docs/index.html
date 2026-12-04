@@ -11,13 +11,13 @@
 <meta property="og:title" content="FastView: Fast, Lightweight Image Viewer">
 <meta property="og:description" content="A small, fast, open-source replacement for Windows Photos. HEIC, WebP, GIF. One window, no clutter.">
 <meta property="og:url" content="https://finalpantasy.github.io/fastview-image-viewer/">
-<meta property="og:image" content="https://finalpantasy.github.io/fastview-image-viewer/media/og.png">
+<meta property="og:image" content="https://finalpantasy.github.io/fastview-image-viewer/media/og.png?v=2">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="FastView: Fast, Lightweight Image Viewer">
 <meta name="twitter:description" content="A small, fast, open-source replacement for Windows Photos.">
-<meta name="twitter:image" content="https://finalpantasy.github.io/fastview-image-viewer/media/og.png">
+<meta name="twitter:image" content="https://finalpantasy.github.io/fastview-image-viewer/media/og.png?v=2">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"SoftwareApplication","name":"FastView","description":"Fast, lightweight image viewer written in Rust.","applicationCategory":"MultimediaApplication","operatingSystem":"Windows 11, Linux, macOS (build from source, untested)","softwareVersion":"0.2.0","downloadUrl":"https://github.com/finalpantasy/fastview-image-viewer/releases/latest","url":"https://finalpantasy.github.io/fastview-image-viewer/","screenshot":"https://finalpantasy.github.io/fastview-image-viewer/media/hero.png","license":"https://www.gnu.org/licenses/agpl-3.0.html","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
 </script>
@@ -53,7 +53,7 @@ small,li.note{color:var(--mute)}
 <a class="btn" href="https://github.com/finalpantasy/fastview-image-viewer">Source on GitHub</a>
 <a class="btn" href="https://ko-fi.com/finalpantasy">Support on Ko-fi</a>
 </p>
-<img src="media/hero.png" width="1598" height="969" alt="FastView showing a landscape picture on Windows 11">
+<img src="media/hero.png" width="1598" height="921" alt="FastView showing a landscape picture on Windows 11">
 
 <h2>Speed compared with JPEGView</h2>
 <p>Milliseconds from launch to the picture on screen (median of 25 launches, lower is better).</p>
@@ -70,6 +70,7 @@ small,li.note{color:var(--mute)}
 <li class="note">Windows open on a hidden desktop during the test. The benchmark could not detect JPEGView's GIF there.</li>
 <li class="note">Windows Photos cannot run on a hidden desktop. In the 0.1.0 test, with a different method, it took 1.0 to 1.5 seconds.</li>
 <li class="note"><a href="https://github.com/finalpantasy/fastview-image-viewer/blob/main/bench/README.md">How it was measured</a></li>
+<li class="note">Reopening after you close the window (Windows): the picture repaints in 75 to 86 ms, against 115 ms for a cold start. The hidden process uses 0.4 to 1.1 MB of working set and 3 to 8 MB of private memory.</li>
 </ul>
 
 <h2>What it does</h2>
@@ -86,6 +87,8 @@ small,li.note{color:var(--mute)}
 
 <h2>Screenshots</h2>
 <div class="shots">
+<img src="media/markup.png" width="1598" height="921" loading="lazy" alt="Markup mode with a highlighter, arrow and box">
+<img src="media/info.png" width="1598" height="921" loading="lazy" alt="Image details overlay on the I key">
 <img src="media/zoom.png" width="1598" height="969" loading="lazy" alt="FastView zoomed in to 156 percent">
 <img src="media/playback.gif" width="800" height="485" loading="lazy" alt="Animated GIF playing in FastView">
 </div>
